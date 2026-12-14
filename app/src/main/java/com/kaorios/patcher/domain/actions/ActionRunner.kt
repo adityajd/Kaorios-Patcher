@@ -120,8 +120,18 @@ class ActionRunner(
                     applyOp(op, snap.snapFile)
                     LogSink.detail("Actions", "patch OK · ${op.key}")
                 } catch (t: Throwable) {
-                    LogSink.e("Actions", "patch FAIL · ${op.key}: ${t.message}", t)
-                    entry[op.key] = 1
+                    if (isRomLayoutMismatch(t)) {
+                        // ROM khác build stock: anchor/cấu trúc method không khớp. Bỏ qua op này,
+                        // giữ nguyên file snapshot và để các script/op khác tiếp tục.
+                        LogSink.w(
+                            "Actions",
+                            "SKIP op · ${op.key} — ROM không khớp: ${t.message}"
+                        )
+                        entry[op.key] = 0
+                    } else {
+                        LogSink.e("Actions", "patch FAIL · ${op.key}: ${t.message}", t)
+                        entry[op.key] = 1
+                    }
                 }
             }
             writeEntry(snapshotDir, entry)
@@ -189,6 +199,20 @@ class ActionRunner(
                 )
             }
         }
+
+    /**
+     * Lỗi do ROM/build khác với build stock yang jadi acuan patcher. Ini bukan lỗi
+     * tulis/import, jadi aman dilewati per-op. Kegagalan IO/import nyata tetap FAIL.
+     */
+    private fun isRomLayoutMismatch(t: Throwable): Boolean {
+        if (t is java.io.IOException) return false
+        val message = (t.message ?: "").lowercase()
+        return listOf(
+            "unsupported_layout", "not found", "không tìm", "unverified",
+            "expected", "ambiguous", "unsupported", "missing", "fallback",
+            "legacy", "abi", "coverage", "not unique", "stock instructions"
+        ).any { it in message }
+    }
 
     private fun applyOp(op: ScriptOp, snapshotFile: File) {
         if (op.fileTransform != null) {
