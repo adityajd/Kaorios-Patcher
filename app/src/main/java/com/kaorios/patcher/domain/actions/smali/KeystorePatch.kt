@@ -378,7 +378,11 @@ object KeystorePatch {
         }
 
         val body = chainPatched.substring(start, end)
-        val delegatesToChain = "->engineGetCertificateChain(" in body || "->getCertificateChain(" in body
+        // Hanya panggilan ke engineGetCertificateChain di awal method yang dianggap
+        // "sudah terpasang". Panggilan ke helper private getCertificateChain lebih dalam
+        // tidak cukup — manual patch menyuntik delegasi public di awal supaya pengambilan
+        // sertifikat tunggal juga memakai chain yang sudah di-hook.
+        val delegatesToChain = "->engineGetCertificateChain(" in body
         if (delegatesToChain) {
             verifySpi(chainPatched)
             return chainPatched to chainChanged
