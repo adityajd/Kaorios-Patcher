@@ -123,7 +123,12 @@ object KaoriosToolbox206Script : ActionScript {
         }
 
         progress("Import Toolbox dex vào ${frameworkRoot.name}…")
-        val imported = ImportDexUseCase(ctx).invoke(frameworkRoot, dexFile, ownsFile = false)
+        val imported = ImportDexUseCase(ctx).invoke(
+            frameworkRoot,
+            dexFile,
+            ownsFile = false,
+            reusePayloadSlot = true
+        )
         LogSink.detail("Actions", "Toolbox dex import OK → $imported")
 
         // Port của `_verify_payload_calls` + `run_directory_verifiers`: chạy SAU khi import
