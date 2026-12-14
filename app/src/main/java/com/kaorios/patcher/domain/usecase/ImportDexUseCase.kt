@@ -43,13 +43,17 @@ class ImportDexUseCase(private val ctx: Context) {
     suspend operator fun invoke(
         targetRoot: File,
         dexFile: File,
-        ownsFile: Boolean = false
+        ownsFile: Boolean = false,
+        reusePayloadSlot: Boolean = false
     ): String = withContext(Dispatchers.IO) {
         FileIo.ensureDir(targetRoot)
         LogSink.i("ImportDex", "Importing ${dexFile.absolutePath} into ${targetRoot.name}")
         try {
             val loaded = DexIo.load(dexFile)
-            val nextName = nextClassesName(targetRoot)
+            val nextName = nextClassesName(targetRoot, reusePayloadSlot)
+            if (reusePayloadSlot) {
+                DexEditedStore.removeEntry(targetRoot, nextName)
+            }
             val outDir = FileIo.ensureDir(File(targetRoot, nextName))
             LogSink.i("ImportDex", "Baksmali -> ${outDir.absolutePath} (v${loaded.version})")
 
@@ -68,13 +72,27 @@ class ImportDexUseCase(private val ctx: Context) {
         }
     }
 
-    /** classes, classes2, classes3, … — trả về tên chưa tồn tại. */
-    private fun nextClassesName(root: File): String {
-        val existing = root.listFiles()
+    /**
+     * classes, classes2, classes3, … — trả về tên chưa tồn tại.
+     * Với payload Toolbox: nếu workspace đã có dex payload từ lần patch trước, dùng lại
+     * chính slot đó (xoá nội dung cũ) thay vì tạo classesN mới — nếu không sẽ xuất hiện
+     * classes8 và class KaoriosHook bị nhân đôi.
+     */
+    private fun nextClassesName(root: File, reusePayloadSlot: Boolean): String {
+        val dirs = root.listFiles()
             ?.filter { it.isDirectory && it.name.startsWith("classes") }
-            ?.map { it.name }
-            ?.toSet()
-            ?: emptySet()
+            ?: emptyList()
+        if (reusePayloadSlot) {
+            val oldPayload = dirs.firstOrNull {
+                File(it, "android/security/kaorios/KaoriosHook.smali").isFile
+            }
+            if (oldPayload != null) {
+                LogSink.w("ImportDex", "Reusing payload slot ${oldPayload.name} (removed stale payload)")
+                FileIo.deleteRecursively(oldPayload)
+                return oldPayload.name
+            }
+        }
+        val existing = dirs.map { it.name }.toSet()
         if ("classes" !in existing) return "classes"
         var i = 2
         while ("classes$i" in existing) i++
