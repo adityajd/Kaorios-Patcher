@@ -162,7 +162,7 @@ object HideDevOptionsScript : ActionScript {
         ) { m ->
             // KaoriosToolbox206Script đã chèn hook này trước đó. Không chèn lần 2 —
             // nếu không method sẽ có hai block KaoriosHook trùng nhau.
-            if ("KaoriosHook;->shouldHideDevStatusFromNameValueCache" !in m) {
+            if (!m.body.any { "KaoriosHook;->shouldHideDevStatusFromNameValueCache" in it }) {
                 val block = """
                     invoke-static/range {p1 .. p3}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatusFromNameValueCache(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;
 
