@@ -160,18 +160,22 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                invoke-static/range {p1 .. p3}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatusFromNameValueCache(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;
+            // KaoriosToolbox206Script đã chèn hook này trước đó. Không chèn lần 2 —
+            // nếu không method sẽ có hai block KaoriosHook trùng nhau.
+            if ("KaoriosHook;->shouldHideDevStatusFromNameValueCache" !in m) {
+                val block = """
+                    invoke-static/range {p1 .. p3}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatusFromNameValueCache(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;
 
-                move-result-object v0
+                    move-result-object v0
 
-                if-eqz v0, :cond_kaorios
+                    if-eqz v0, :cond_kaorios
 
-                return-object v0
+                    return-object v0
 
-                :cond_kaorios
-            """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+                    :cond_kaorios
+                """.trimIndent()
+                SmaliEngine.insertAfterRegisters(m, block)
+            }
         },
 
         // === Settings$Secure ===
