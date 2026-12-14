@@ -66,6 +66,16 @@ object KaoriosToolbox206Script : ActionScript {
                 when (result.status) {
                     TargetStatus.PATCHED, TargetStatus.ALREADY_PATCHED -> result.content
                     TargetStatus.NOT_TARGET -> error("$filename không nằm trong danh sách mục tiêu patch")
+                    // ROM khác build stock (AOSP / HyperOS / OEM) có thể đổi chữ ký method
+                    // hoặc cấu trúc smali. Không rollback cả script vì một anchor không khớp:
+                    // ghi log rồi bỏ qua hook này, các hook khác vẫn được áp dụng.
+                    TargetStatus.UNSUPPORTED_LAYOUT -> {
+                        LogSink.w(
+                            "Actions",
+                            "SKIP hook · $filename — ROM không khớp: ${result.error}"
+                        )
+                        content
+                    }
                     else -> error("$filename: ${result.status} — ${result.error}")
                 }
             }
@@ -128,15 +138,18 @@ object KaoriosToolbox206Script : ActionScript {
             // Cổng giống `run_directory_verifiers`: chỉ chạy verifier khi file mục tiêu
             // có mặt trong tập đã stage. Không dò theo đường dẫn phẳng — file được stage
             // dưới `<classesN>/<internal path>` nên đường dẫn phẳng luôn sai.
-            if ("ActivityThread.smali" in stagedNames) {
+            // Chỉ verify caller mà hook thực sự được chèn. Với ROM khác build stock,
+            // một số hook bị bỏ qua ở fileTransform ở trên — bắt verify những file đó
+            // sẽ biến một bỏ qua có chủ đích thành lỗi sau commit (đã ghi đè file gốc).
+            if ("ActivityThread.smali" in stagedNames && stagedHasHook(staged, "ActivityThread.smali")) {
                 TreeVerifier.verifyActivityThread(staged)
                 LogSink.detail("Actions", "framework verifier PASS (ActivityThread)")
             }
-            if ("ComputerEngine.smali" in stagedNames) {
+            if ("ComputerEngine.smali" in stagedNames && stagedHasHook(staged, "ComputerEngine.smali")) {
                 TreeVerifier.verifyServices(staged)
                 LogSink.detail("Actions", "services verifier PASS (ComputerEngine)")
             }
-            if ("SystemServer.smali" in stagedNames) {
+            if ("SystemServer.smali" in stagedNames && stagedHasHook(staged, "SystemServer.smali")) {
                 TreeVerifier.verifySystemServer(staged)
                 LogSink.detail("Actions", "systemserver verifier PASS")
             }
@@ -148,6 +161,12 @@ object KaoriosToolbox206Script : ActionScript {
         ActionState.setScriptTag(workDir, ActionState.SCRIPT_ID_TOOLBOX_206, tag)
         progress("Import Toolbox dex xong → $imported (tag $tag đã ghi nhận)")
     }
+
+    /** true nếu file caller trong tree tạm có ít nhất một call tới facade KaoriosHook. */
+    private fun stagedHasHook(staged: File, filename: String): Boolean =
+        staged.walkTopDown()
+            .filter { it.isFile && it.name == filename }
+            .any { it.readText(Charsets.UTF_8).contains("Landroid/security/kaorios/KaoriosHook;->") }
 
     /**
      * Gom các file mục tiêu đã patch vào một thư mục tạm, giữ nguyên relative path —
