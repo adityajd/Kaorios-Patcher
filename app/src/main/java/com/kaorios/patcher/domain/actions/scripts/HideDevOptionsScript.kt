@@ -16,7 +16,7 @@ object HideDevOptionsScript : ActionScript {
     override val displayName = "HideDevOptions"
     override val workingDirName = "hide_dev_options"
 
-    override val operations: List<ScriptOp> = listOf(
+    private val allOperations: List<ScriptOp> = listOf(
         // === Settings$Config ===
         ScriptOp(
             key = "framework/Settings.Config.getString",
@@ -488,4 +488,13 @@ object HideDevOptionsScript : ActionScript {
             SmaliEngine.insertAfterRegisters(m, block)
         }
     )
+
+    /**
+     * Patch 2.0.6.2 chỉ cần hook trong `Settings$NameValueCache`. Các class còn lại
+     * trong package android/provider (Settings$Config/Global/Secure/System) không được
+     * chạm nữa — giữ nguyên ROM và tránh thay đổi quá nhiều method.
+     */
+    override val operations: List<ScriptOp> = allOperations.filter {
+        it.classDescriptor == "Landroid/provider/Settings\$NameValueCache;"
+    }
 }
