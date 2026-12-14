@@ -1,5 +1,15 @@
 # Decisions
 
+## 2026-12-14
+
+- Fixed a hard regex bug in `SmaliOps.canonicalizeParamAliases`: the `/range` span pattern ended with an unescaped `}`, which throws `PatternSyntaxException` on every `/range` instruction reached by the key-pair generator patch. Escaped it as `\\}`. This failure is ROM-independent and was the only `FAILED` (not `UNSUPPORTED_LAYOUT`) op in the user's log.
+- Added `unverified` to `TargetPatcher.classify` keywords so an installer-return mismatch is treated as a ROM layout mismatch (skip with warning) rather than a hard failure.
+
+## 2026-12-12
+
+- Made the Toolbox 2.0.6 patch run fail-soft on ROM layout mismatches. `KaoriosToolbox206Script.hookOp` now logs and returns the original smali for `TargetStatus.UNSUPPORTED_LAYOUT` instead of throwing; other statuses still abort. `TargetPatcher.classify` recognizes compatibility messages (`legacy`, `abi`, `coverage`, `not unique`, `fallback`, `expected`, `stock instructions`) so a NameValueCache legacy-boolean ABI or a changed method signature is skipped rather than rolled back. Rejected making every failure soft: only layout/ABI mismatch is ROM-dependent; genuine write/import errors must still stop the run.
+- Gated the post-commit tree verifiers on `stagedHasHook`. Verifying a caller whose hook was deliberately skipped would fail after the files were already overwritten. Kept the verifiers themselves strict for callers that were actually patched.
+
 ## 2026-11-20
 
 - Restructured the Actions list into the order the user specified: Toolbox 2.0.6+ → Remove Aosp/Custom rom Hooks → Remove invoke-custom (A15) → Remove Build Flag (Android 17) → Dex Redivision → Update Dex → Hide Dev → Hide App → Spoof Installed Source → Disable Secure Flag. The order is enforced in the domain layer, not just in the picker.
