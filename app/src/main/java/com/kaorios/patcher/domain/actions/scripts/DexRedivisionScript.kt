@@ -63,22 +63,35 @@ object DexRedivisionScript : ActionScript {
                 }
                 ?: emptyList()
 
-            if (classesDirs.size <= 1) {
-                LogSink.d("DexRedivision", "${root.name}: chỉ có ${classesDirs.size} thư mục classes — bỏ qua")
+            // Payload dex được import bởi Toolbox chứa KaoriosHook — không được gộp vào
+            // bucket redivision, nếu không class facade sẽ bị mất và caller gặp NoClassDefFoundError.
+            val payloadDirs = classesDirs.filter { dir ->
+                File(dir, "android/security/kaorios/KaoriosHook.smali").isFile
+            }
+            val redivideDirs = classesDirs - payloadDirs.toSet()
+            if (payloadDirs.isNotEmpty()) {
+                LogSink.i(
+                    "DexRedivision",
+                    "${root.name}: giữ nguyên payload dex ${payloadDirs.map { it.name }}"
+                )
+            }
+
+            if (redivideDirs.size <= 1) {
+                LogSink.d("DexRedivision", "${root.name}: chỉ có ${redivideDirs.size} thư mục classes để chia — bỏ qua")
                 continue
             }
 
-            val totalFiles = classesDirs.sumOf { dir ->
+            val totalFiles = redivideDirs.sumOf { dir ->
                 dir.walkTopDown().count { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             }
-            LogSink.i("DexRedivision", "${root.name}: ${classesDirs.size} thư mục, $totalFiles file smali")
+            LogSink.i("DexRedivision", "${root.name}: ${redivideDirs.size} thư mục, $totalFiles file smali")
 
             // 2) Tạo thư mục merge tạm thời
             val mergeDir = File(root, ".rediv_merge/classes").apply { deleteRecursively(); mkdirs() }
 
             // 3) Gộp tất cả smali vào mergeDir
             var merged = 0
-            for (classesDir in classesDirs) {
+            for (classesDir in redivideDirs) {
                 progress("Đang gộp ${classesDir.name}…")
                 classesDir.walkTopDown()
                     .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
@@ -92,8 +105,8 @@ object DexRedivisionScript : ActionScript {
             }
             LogSink.d("DexRedivision", "${root.name}: đã gộp $merged file smali")
 
-            // 4) Xóa các thư mục classesN cũ (chỉ giữ lại mergeDir)
-            for (classesDir in classesDirs) {
+            // 4) Xóa các thư mục classesN cũ (giữ lại mergeDir và payload dex)
+            for (classesDir in redivideDirs) {
                 FileIo.deleteRecursively(classesDir)
             }
 
@@ -105,13 +118,14 @@ object DexRedivisionScript : ActionScript {
             // 6) Xóa thư mục merge tạm
             FileIo.deleteRecursively(File(root, ".rediv_merge"))
 
-            // 7) Đánh dấu các dex đã thay đổi
-            for (name in names) {
+            // 7) Đánh dấu cả dex mới lẫn payload dex giữ lại để BuildUseCase compile
+            val allNames = names + payloadDirs.map { it.name }
+            for (name in allNames) {
                 DexEditedStore.setEditedFlag(root, name, 1)
             }
 
-            totalRedivided += names.size
-            LogSink.i("DexRedivision", "${root.name}: redivided → ${names.size} dex (${names.joinToString()})")
+            totalRedivided += allNames.size
+            LogSink.i("DexRedivision", "${root.name}: redivided → ${allNames.size} dex (${allNames.joinToString()})")
         }
 
         progress("Dex Redivision hoàn tất — $totalRedivided dex")
