@@ -25,9 +25,12 @@ object KeystorePatch {
      * - HyperOS/OEM : helper private `getCertificateChain(String, KeyEntryResponse)Certificate[]`
      */
     private val CHAIN_METHODS = listOf(
-        "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
+        // OEM/HyperOS dulu: method public engineGetCertificateChain juga ada, tetapi
+        // array dibangun di helper private ini. Kalau public dipilih lebih dulu, leaf
+        // pattern tidak ketemu dan hook jadi SKIP walaupun helper tersedia.
         "getCertificateChain(Ljava/lang/String;Landroid/system/keystore2/KeyEntryResponse;)" +
-            "[Ljava/security/cert/Certificate;"
+            "[Ljava/security/cert/Certificate;",
+        "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
     )
 
     private fun chainSignature(content: String): String? =
