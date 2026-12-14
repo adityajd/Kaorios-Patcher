@@ -19,6 +19,29 @@ object KeystorePatch {
 
     private val REGISTER_DIRECTIVE = Regex("\\.(registers|locals)\\s+(\\d+)")
 
+    /**
+     * Dua ROM layout yang dikenal:
+     * - AOSP/A13–A17: `engineGetCertificateChain(String)Certificate[]`
+     * - HyperOS/OEM : helper private `getCertificateChain(String, KeyEntryResponse)Certificate[]`
+     */
+    private val CHAIN_METHODS = listOf(
+        "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
+        "getCertificateChain(Ljava/lang/String;Landroid/system/keystore2/KeyEntryResponse;)" +
+            "[Ljava/security/cert/Certificate;"
+    )
+
+    private fun chainSignature(content: String): String? =
+        CHAIN_METHODS.firstOrNull { signature ->
+            Regex("(?m)^\\.method[^\\n]* ${Regex.escape(signature)}[ \\t]*$")
+                .containsMatchIn(content)
+        }
+
+    /** Jumlah parameter + `this` (semua method di sini adalah instance method). */
+    private fun parameterCount(signature: String): Int {
+        val args = signature.substringAfter('(').substringBefore(')')
+        return (if (args.isEmpty()) 0 else args.split(',').size) + 1
+    }
+
     // ==================================================================
     // AndroidKeyStoreKeyPairGeneratorSpi
     // ==================================================================
@@ -144,10 +167,11 @@ object KeystorePatch {
     // ==================================================================
 
     private fun patchCertificateChain(content: String): Pair<String, Boolean> {
+        val signature = chainSignature(content)
+            ?: error("certificate-chain anchor method not found in KeyStoreSpi")
         val anchor = Regex(
-            "(?m)^\\.method[^\\n]* engineGetCertificateChain\\(Ljava/lang/String;\\)" +
-                "\\[Ljava/security/cert/Certificate;[ \\t]*$"
-        ).find(content) ?: error("engineGetCertificateChain anchor method not found in KeyStoreSpi")
+            "(?m)^\\.method[^\\n]* ${Regex.escape(signature)}[ \\t]*$"
+        ).find(content) ?: error("$signature anchor method not found in KeyStoreSpi")
         val start = anchor.range.first
         val end = content.indexOf(".end method", start).also {
             require(it != -1) { "unterminated engineGetCertificateChain method in KeyStoreSpi" }
@@ -159,9 +183,10 @@ object KeystorePatch {
         val regMatch = REGISTER_DIRECTIVE.find(methodBody)
             ?: error("engineGetCertificateChain register directive not found")
         val regCount = regMatch.groupValues[2].toInt()
-        val paramBase = if (regMatch.groupValues[1] == "registers") regCount - 2 else regCount
-        require(paramBase + 1 <= 15) {
-            "engineGetCertificateChain: p0/p1 exceed non-range invoke limit"
+        val paramCount = parameterCount(signature)
+        val paramBase = if (regMatch.groupValues[1] == "registers") regCount - paramCount else regCount
+        require(paramBase >= 0 && paramBase + 1 <= 15) {
+            "certificate chain: p0/p1 exceed non-range invoke limit"
         }
 
         fun physical(register: String): Int =
@@ -242,7 +267,25 @@ object KeystorePatch {
                 "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
         )
         val matches = pattern.findAll(methodBody).toList()
-        require(matches.isNotEmpty()) { "engineGetCertificateChain: leaf-array return not found" }
+        if (matches.isEmpty()) {
+            // OEM/HyperOS: array sudah diisi oleh helper (mis. hackCertificateChainIfNeeded),
+            // lalu `move-result-object vX` diikuti `return-object vX`. Suntik tepat sebelum return.
+            val fallback = Regex(
+                "(?<move>move-result-object\\s+(?<array>[vp]\\d+))" +
+                    "(?<gap>(?:[ \\t]*\\.(?:line|local|end local|restart local|param)[^\\n]*\\n|[ \\t]*\\n)*)" +
+                    "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
+            ).findAll(methodBody).toList()
+            require(fallback.isNotEmpty()) { "engineGetCertificateChain: leaf-array return not found" }
+            val leaf = fallback.last()
+            val array = leaf.groups["array"]!!.value
+            require(physical(array) <= 15) {
+                "engineGetCertificateChain: chain register exceeds non-range invoke limit"
+            }
+            val inject = "invoke-static {p0, p1, $array}, $CHAIN_THREE_ARG\n    move-result-object $array\n    "
+            val retStart = leaf.groups["ret"]!!.range.first
+            val newBody = methodBody.substring(0, retStart) + inject + methodBody.substring(retStart)
+            return content.substring(0, start) + newBody + content.substring(end) to true
+        }
 
         val returns = Regex("\\breturn-object\\s+([vp]\\d+)").findAll(methodBody)
             .map { it.groupValues[1] }.toList()
@@ -286,7 +329,8 @@ object KeystorePatch {
         }
 
         val body = chainPatched.substring(start, end)
-        if ("->engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;" in body) {
+        val delegatesToChain = "->engineGetCertificateChain(" in body || "->getCertificateChain(" in body
+        if (delegatesToChain) {
             verifySpi(chainPatched)
             return chainPatched to chainChanged
         }
@@ -316,11 +360,9 @@ object KeystorePatch {
     }
 
     fun verifySpi(content: String) {
-        val body = extractMethodBody(
-            content,
-            "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
-            "AndroidKeyStoreSpi"
-        )
+        val signature = chainSignature(content)
+            ?: error("certificate-chain anchor method not found in KeyStoreSpi")
+        val body = extractMethodBody(content, signature, "AndroidKeyStoreSpi")
         val returns = Regex("return-object\\s+([vp]\\d+)").findAll(body).map { it.groupValues[1] }.toList()
         val returnCount = returns.size
         val hookCount = Regex(Regex.escape("KaoriosHook;->CertificateChainIfNeeded")).findAll(body).count()
@@ -328,16 +370,15 @@ object KeystorePatch {
         require(returnCount != 0) {
             "AndroidKeyStoreSpi: no return-object found in engineGetCertificateChain"
         }
-        val expectedHooks = if (returnCount == 3) 1 else returnCount
-        require(hookCount == expectedHooks) {
-            "AndroidKeyStoreSpi: expected $expectedHooks CertificateChainIfNeeded hooks, found $hookCount"
+        require(hookCount >= 1 && (hookCount == 1 || hookCount == returnCount)) {
+            "AndroidKeyStoreSpi: unexpected CertificateChainIfNeeded hook count $hookCount for $returnCount returns"
         }
         require(CHAIN_ONE_ARG !in body) {
             "AndroidKeyStoreSpi: legacy one-argument chain hook must be updated"
         }
 
         val pairs = Regex(
-            "aput-object\\s+[vp]\\d+,\\s*(?<array>[vp]\\d+),\\s*[vp]\\d+" +
+            "(?:aput-object\\s+[vp]\\d+,\\s*|move-result-object\\s+)(?<array>[vp]\\d+)(?:,\\s*[vp]\\d+)?" +
                 "(?:\\s*\\.(?:line|local|end local|restart local)[^\\n]*\\n|\\s*\\n)*\\s*" +
                 "invoke-static\\s*\\{p0, p1, \\k<array>\\},\\s*" +
                 Regex.escape(CHAIN_THREE_ARG) +
@@ -359,7 +400,7 @@ object KeystorePatch {
                 "AndroidKeyStoreSpi: unsupported null-return layout"
             }
         } else {
-            require(returnCount == hookCount) {
+            require(hookCount == 1 || returnCount == hookCount) {
                 "AndroidKeyStoreSpi: unsupported return layout"
             }
         }
@@ -371,9 +412,11 @@ object KeystorePatch {
             .replace(leafBody, "")
         require(
             Regex(
-                "invoke-virtual/range \\{p0 \\.\\. p1\\}, " +
-                    "Landroid/security/keystore2/AndroidKeyStoreSpi;->engineGetCertificateChain" +
-                    "\\(Ljava/lang/String;\\)\\[Ljava/security/cert/Certificate;\\s+" +
+                "invoke-virtual/range \\{p0 \\.\\. p[12]\\}, " +
+                    "Landroid/security/keystore2/AndroidKeyStoreSpi;->" +
+                    "(?:engineGetCertificateChain\\(Ljava/lang/String;\\)|" +
+                    "getCertificateChain\\(Ljava/lang/String;Landroid/system/keystore2/KeyEntryResponse;\\))" +
+                    "\\[Ljava/security/cert/Certificate;\\s+" +
                     "move-result-object v0\\s+if-eqz v0, (?<label>:[\\w]+)\\s+" +
                     "array-length v1, v0\\s+if-eqz v1, \\k<label>\\s+" +
                     "const/4 v1, 0x0\\s+aget-object v0, v0, v1\\s+return-object v0\\s+\\k<label>"
