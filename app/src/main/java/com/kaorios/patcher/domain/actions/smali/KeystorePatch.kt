@@ -25,19 +25,37 @@ object KeystorePatch {
      * - HyperOS/OEM : helper private `getCertificateChain(String, KeyEntryResponse)Certificate[]`
      */
     private val CHAIN_METHODS = listOf(
-        // OEM/HyperOS dulu: method public engineGetCertificateChain juga ada, tetapi
-        // array dibangun di helper private ini. Kalau public dipilih lebih dulu, leaf
-        // pattern tidak ketemu dan hook jadi SKIP walaupun helper tersedia.
+        "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
         "getCertificateChain(Ljava/lang/String;Landroid/system/keystore2/KeyEntryResponse;)" +
-            "[Ljava/security/cert/Certificate;",
-        "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
+            "[Ljava/security/cert/Certificate;"
     )
 
-    private fun chainSignature(content: String): String? =
-        CHAIN_METHODS.firstOrNull { signature ->
+    private fun chainSignature(content: String): String? {
+        fun present(signature: String) =
             Regex("(?m)^\\.method[^\\n]* ${Regex.escape(signature)}[ \\t]*$")
                 .containsMatchIn(content)
+
+        // ROM berbeda punya layout berbeda. Ada yang memakai helper private (HyperOS lama),
+        // ada yang langsung membangun array di method public (HyperOS 3 / A16). Pilih method
+        // yang benar-benar punya titik suntik, bukan sekadar yang ada.
+        fun patchable(signature: String): Boolean {
+            val body = runCatching { extractMethodBody(content, signature, "AndroidKeyStoreSpi") }
+                .getOrNull() ?: return false
+            val leaf = Regex(
+                "aput-object\\s+[vp]\\d+,\\s*[vp]\\d+,\\s*[vp]\\d+" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                    "[ \\t]*return-object\\s+[vp]\\d+"
+            ).containsMatchIn(body)
+            val helper = "hackCertificateChainIfNeeded" in body
+            return leaf || helper
         }
+
+        val privateSig = CHAIN_METHODS.first { it.startsWith("getCertificateChain(") }
+        val publicSig = CHAIN_METHODS.first { it.startsWith("engineGetCertificateChain(") }
+        val candidates = listOf(privateSig, publicSig)
+        return candidates.firstOrNull { present(it) && patchable(it) }
+            ?: candidates.firstOrNull { present(it) }
+    }
 
     /** Jumlah parameter + `this` (semua method di sini adalah instance method). */
     private fun parameterCount(signature: String): Int {
@@ -271,8 +289,36 @@ object KeystorePatch {
         )
         val matches = pattern.findAll(methodBody).toList()
         if (matches.isEmpty()) {
-            // OEM/HyperOS: array sudah diisi oleh helper (mis. hackCertificateChainIfNeeded),
-            // lalu `move-result-object vX` diikuti `return-object vX`. Suntik tepat sebelum return.
+            // HyperOS: helper hackCertificateChainIfNeeded mengembalikan array ke p1,
+            // menimpa String asli. Alihkan hasilnya ke lokal v0, lalu pasang hook
+            // SESUDAH helper supaya yang di-hook adalah chain final (sama seperti edit manual).
+            val helperInvoke = Regex(
+                "(?m)^[ \\t]*invoke-direct(?:/range)?[^\\n]*->hackCertificateChainIfNeeded" +
+                    "\\([^\\n]*\\)\\[Ljava/security/cert/Certificate;[ \\t]*$"
+            ).find(methodBody)
+            if (helperInvoke != null) {
+                val tail = Regex(
+                    "(?<indent>[ \\t]*)move-result-object\\s+(?<old>[vp]\\d+)[ \\t]*\\n" +
+                        "(?:[ \\t]*\\.(?:line|local|end local|restart local|param)[^\\n]*\\n|[ \\t]*\\n)*" +
+                        "[ \\t]*return-object\\s+\\k<old>"
+                ).findAll(methodBody).toList()
+                    .firstOrNull { it.range.first > helperInvoke.range.first }
+                require(tail != null) {
+                    "engineGetCertificateChain: helper result/return tail not found"
+                }
+                val indent = tail.groups["indent"]!!.value
+                val replacement =
+                    "${indent}move-result-object v0\n" +
+                        "${indent}invoke-static {p0, p1, v0}, $CHAIN_THREE_ARG\n" +
+                        "${indent}move-result-object v0\n" +
+                        "${indent}return-object v0"
+                val newBody = methodBody.substring(0, tail.range.first) +
+                    replacement + methodBody.substring(tail.range.last + 1)
+                return content.substring(0, start) + newBody + content.substring(end) to true
+            }
+
+            // Fallback umum: array sudah diisi helper lalu `move-result-object vX`
+            // diikuti `return-object vX`. Suntik tepat sebelum return.
             val fallback = Regex(
                 "(?<move>move-result-object\\s+(?<array>[vp]\\d+))" +
                     "(?<gap>(?:[ \\t]*\\.(?:line|local|end local|restart local|param)[^\\n]*\\n|[ \\t]*\\n)*)" +
@@ -380,31 +426,24 @@ object KeystorePatch {
             "AndroidKeyStoreSpi: legacy one-argument chain hook must be updated"
         }
 
-        val pairs = Regex(
-            "(?:aput-object\\s+[vp]\\d+,\\s*|move-result-object\\s+)(?<array>[vp]\\d+)(?:,\\s*[vp]\\d+)?" +
-                "(?:\\s*\\.(?:line|local|end local|restart local)[^\\n]*\\n|\\s*\\n)*\\s*" +
-                "invoke-static\\s*\\{p0, p1, \\k<array>\\},\\s*" +
+        val hookSeq = Regex(
+            "invoke-static\\s*\\{p0, p1, (?<array>[vp]\\d+)\\},\\s*" +
                 Regex.escape(CHAIN_THREE_ARG) +
-                "(?:\\s*\\.(?:line|local|end local|restart local)[^\\n]*\\n|\\s*\\n)*\\s*" +
-                "move-result-object\\s+\\k<array>" +
-                "(?:\\s*\\.(?:line|local|end local|restart local)[^\\n]*\\n|\\s*\\n)*\\s*" +
-                "return-object\\s+\\k<array>"
+                "(?:\\s*\\.(?:line|local|end local|restart local|param)[^\\n]*\\n|\\s*\\n)*\\s*" +
+                "move-result-object\\s+\\k<array>"
         ).findAll(body).toList()
 
-        require(pairs.size == hookCount) {
-            "AndroidKeyStoreSpi: dataflow mismatch; hook must directly dominate its return"
+        require(hookSeq.size == hookCount) {
+            "AndroidKeyStoreSpi: dataflow mismatch; hook result must feed the chain array"
         }
         if (returnCount == 3) {
             val nullReg = returns[0]
-            require(returns == listOf(nullReg, pairs[0].groups["array"]!!.value, nullReg)) {
+            val array = hookSeq[0].groups["array"]!!.value
+            require(returns == listOf(nullReg, array, nullReg)) {
                 "AndroidKeyStoreSpi: unsupported null-return layout"
             }
-            require(Regex("const/4\\s+$nullReg,\\s*0x0\\b").containsMatchIn(body.substring(0, pairs[0].range.first))) {
+            require(Regex("const/4\\s+$nullReg,\\s*0x0\\b").containsMatchIn(body.substring(0, hookSeq[0].range.first))) {
                 "AndroidKeyStoreSpi: unsupported null-return layout"
-            }
-        } else {
-            require(hookCount == 1 || returnCount == hookCount) {
-                "AndroidKeyStoreSpi: unsupported return layout"
             }
         }
 
