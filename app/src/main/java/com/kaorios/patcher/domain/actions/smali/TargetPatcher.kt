@@ -111,7 +111,8 @@ object TargetPatcher {
         val lower = message.lowercase()
         val layoutFailure = listOf(
             "anchor", "not found", "ambiguous", "unterminated", "unsupported",
-            "missing", "expected exactly one", "found 0"
+            "missing", "expected", "found 0", "legacy", "abi", "coverage",
+            "not unique", "fallback", "stock instructions", "unverified"
         ).any { it in lower }
         val status = if (layoutFailure) TargetStatus.UNSUPPORTED_LAYOUT else TargetStatus.FAILED
         return TargetResult(status, content, message)

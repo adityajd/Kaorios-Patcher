@@ -75,7 +75,7 @@ object SmaliOps {
         methodBody.lineSequence().forEach { line ->
             val instruction = stripData(line)
             if ("/range" !in instruction) return@forEach
-            Regex("\\{\\s*v(\\d+)\\s*\\.\\.\\s*([vp]\\d+)\\s*}").findAll(instruction).forEach { span ->
+            Regex("\\{\\s*v(\\d+)\\s*\\.\\.\\s*([vp]\\d+)\\s*\\}").findAll(instruction).forEach { span ->
                 val start = span.groupValues[1].toInt()
                 val end = span.groupValues[2]
                 val endPhysical = if (end.startsWith("p")) null else end.drop(1).toIntOrNull()
