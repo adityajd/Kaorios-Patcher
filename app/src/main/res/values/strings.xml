@@ -275,10 +275,10 @@
     <string name="mcp_port_label">Port (1024–65535)</string>
     <string name="mcp_token_label">Bearer token (optional)</string>
     <string name="mcp_copy_config">Copy MCP JSON</string>
-    <string name="mcp_copy_cli">Copy AI Agent setup</string>
+    <string name="mcp_copy_cli">Copy AI Prompt</string>
     <string name="mcp_copied_toast">Copied MCP client config</string>
-    <string name="mcp_copied_cli_toast">Copied AI Agent MCP setup commands</string>
-    <string name="cd_copy_mcp_setup">Copy MCP setup for AI Agent</string>
+    <string name="mcp_copied_cli_toast">Copied AI Agent MCP prompt</string>
+    <string name="cd_copy_mcp_setup">Copy MCP prompt for AI Agent</string>
     <string name="mcp_stats_fmt">Requests handled: %1$d</string>
     <string name="mcp_notification_channel">Kaorios MCP Server</string>
     <string name="mcp_notification_title">Kaorios MCP Server running</string>

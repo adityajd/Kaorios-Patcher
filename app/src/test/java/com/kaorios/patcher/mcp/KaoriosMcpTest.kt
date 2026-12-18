@@ -17,6 +17,8 @@ class KaoriosMcpTest {
 
     private class FakeBackend : McpBackend {
         override suspend fun patcherStatus(workDir: String?) = """{"offlinePayloadTag":"v2.0.6.3"}"""
+        override suspend fun getPatchSkill(workDir: String?) = "# Kaorios Patcher Skill\nAsk Android, ROM, old hooks, patches."
+        override suspend fun getScriptsCatalog() = """{"scripts":[{"id":"kaoriostoolbox_206"}]}"""
         override suspend fun listSystemJars() = """{"readable":true,"jars":[{"name":"framework.jar"}]}"""
         override suspend fun prepareWorkspace(mode: String, paths: List<String>?) = """{"ok":true,"mode":"$mode"}"""
         override suspend fun listFiles(workDir: String?, root: String?, subpath: String?, limit: Int) = """{"entries":[]}"""
@@ -45,7 +47,19 @@ class KaoriosMcpTest {
         val listRes = handler.handlePayload("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}""")
         val tools = Json.parseToJsonElement(listRes.responseJson!!).jsonObject["result"]!!.jsonObject["tools"]!!.jsonArray
         val toolNames = tools.map { it.jsonObject["name"]!!.jsonPrimitive.content }.toSet()
-        assertTrue(toolNames.containsAll(listOf("patcher_status", "prepare_workspace", "run_actions", "build_output", "decompile_to_java")))
+        assertTrue(toolNames.containsAll(listOf("get_patch_skill", "patcher_status", "prepare_workspace", "run_actions", "build_output", "decompile_to_java")))
+
+        val skillCall = handler.handlePayload("""{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"get_patch_skill","arguments":{}}}""")
+        val skillText = Json.parseToJsonElement(skillCall.responseJson!!).jsonObject["result"]!!.jsonObject["content"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(skillText.contains("Kaorios Patcher Skill"))
+
+        val promptsList = handler.handlePayload("""{"jsonrpc":"2.0","id":22,"method":"prompts/list"}""")
+        val prompts = Json.parseToJsonElement(promptsList.responseJson!!).jsonObject["result"]!!.jsonObject["prompts"]!!.jsonArray
+        assertEquals("kaorios_patch_workflow", prompts[0].jsonObject["name"]!!.jsonPrimitive.content)
+
+        val promptGet = handler.handlePayload("""{"jsonrpc":"2.0","id":23,"method":"prompts/get","params":{"name":"kaorios_patch_workflow","arguments":{"android_version":"17","rom_name":"HyperOS"}}}""")
+        val promptMsgs = Json.parseToJsonElement(promptGet.responseJson!!).jsonObject["result"]!!.jsonObject["messages"]!!.jsonArray
+        assertTrue(promptMsgs[0].jsonObject["content"]!!.jsonObject["text"]!!.jsonPrimitive.content.contains("HyperOS"))
 
         val callRes = handler.handlePayload("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"run_actions","arguments":{"scripts":["kaoriostoolbox_206"],"patchMode":"ORIGINAL"}}}""")
         val resultObj = Json.parseToJsonElement(callRes.responseJson!!).jsonObject["result"]!!.jsonObject
@@ -56,6 +70,10 @@ class KaoriosMcpTest {
         val resRead = handler.handlePayload("""{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"kaorios://logs/recent"}}""")
         val contents = Json.parseToJsonElement(resRead.responseJson!!).jsonObject["result"]!!.jsonObject["contents"]!!.jsonArray
         assertTrue(contents[0].jsonObject["text"]!!.jsonPrimitive.content.contains("line1"))
+
+        val skillRes = handler.handlePayload("""{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"kaorios://skill/patch-workflow"}}""")
+        val skillContents = Json.parseToJsonElement(skillRes.responseJson!!).jsonObject["result"]!!.jsonObject["contents"]!!.jsonArray
+        assertTrue(skillContents[0].jsonObject["text"]!!.jsonPrimitive.content.contains("Kaorios Patcher Skill"))
     }
 
     @Test
@@ -64,10 +82,19 @@ class KaoriosMcpTest {
         val server = McpHttpServer(handler = handler, host = "127.0.0.1", port = 0, authToken = "secret-token")
         val boundPort = server.start()
         try {
+            val root = URL("http://127.0.0.1:$boundPort/").openConnection() as HttpURLConnection
+            assertEquals(200, root.responseCode)
+
             val health = URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection
             assertEquals(200, health.responseCode)
             val healthBody = health.inputStream.bufferedReader().readText()
             assertTrue(healthBody.contains("kaorios-patcher-mcp"))
+
+            val skillHttp = (URL("http://127.0.0.1:$boundPort/skill").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Authorization", "Bearer secret-token")
+            }
+            assertEquals(200, skillHttp.responseCode)
+            assertTrue(skillHttp.inputStream.bufferedReader().readText().contains("Kaorios Patcher Skill"))
 
             val unauth = (URL("http://127.0.0.1:$boundPort/mcp").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -93,15 +120,17 @@ class KaoriosMcpTest {
     }
 
     @Test
-    fun mcpSetupHelperFormatsCliAndJsonForLocalAndLan() {
-        val localCli = McpSetupHelper.buildCliCommand("http://127.0.0.1:8765/mcp", "")
-        assertTrue(localCli.contains("adb forward tcp:8765 tcp:8765"))
-        assertTrue(localCli.contains("claude mcp add --transport http kaorios-patcher http://127.0.0.1:8765/mcp"))
-        assertTrue(localCli.contains("codex mcp add kaorios-patcher --url http://127.0.0.1:8765/mcp"))
+    fun mcpSetupHelperFormatsAgentPromptAndJsonForLocalAndLan() {
+        val localPrompt = McpSetupHelper.buildAgentPrompt("http://127.0.0.1:8765/mcp", "http://127.0.0.1:8765/mcp", "")
+        assertTrue(localPrompt.contains("http://127.0.0.1:8765/mcp"))
+        assertTrue(localPrompt.contains("get_patch_skill"))
+        assertFalse(localPrompt.contains("Localhost trên cùng thiết bị"))
+        assertFalse(localPrompt.contains("adb forward"))
 
-        val lanCli = McpSetupHelper.buildCliCommand("http://192.168.3.84:8765/mcp", "tok123")
-        assertFalse(lanCli.contains("adb forward"))
-        assertTrue(lanCli.contains("""--header "Authorization: Bearer tok123""""))
+        val lanPrompt = McpSetupHelper.buildAgentPrompt("http://192.168.3.84:8765/mcp", "http://127.0.0.1:8765/mcp", "tok123")
+        assertTrue(lanPrompt.contains("http://192.168.3.84:8765/mcp"))
+        assertTrue(lanPrompt.contains("Localhost trên cùng thiết bị: http://127.0.0.1:8765/mcp"))
+        assertTrue(lanPrompt.contains("Authorization: Bearer tok123"))
 
         val json = McpSetupHelper.buildJsonConfig("http://192.168.3.84:8765/mcp", "tok123")
         assertTrue(json.contains("\"Bearer tok123\""))

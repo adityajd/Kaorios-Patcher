@@ -131,6 +131,96 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
         }.toString()
     }
 
+    override suspend fun getScriptsCatalog(): String = withContext(Dispatchers.IO) {
+        buildJsonObject {
+            put("offlinePayloadTag", KaoriosPayloadAssets.OFFLINE_TAG)
+            putJsonArray("scripts") {
+                ActionsRegistry.all.forEach { entry ->
+                    add(buildJsonObject {
+                        put("id", entry.script.id)
+                        put("displayName", entry.script.displayName)
+                        put("group", entry.group.name)
+                        put("priorityOrder", entry.priority.order)
+                        put("opCount", entry.script.operations.size)
+                        put("notes", scriptCompatibilityNote(entry.script.id))
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    override suspend fun getPatchSkill(workDir: String?): String = withContext(Dispatchers.IO) {
+        val wd = resolveWorkDir(workDir, required = false)
+        val roots = if (wd != null) findDecompRoots(wd) else emptyList()
+        val actionState = wd?.let { ActionState.read(it) }
+
+        buildString {
+            appendLine("# Kaorios Patcher MCP Agent Skill (`kaorios-patch-workflow`)")
+            appendLine()
+            appendLine("## 1. Live Environment Snapshot")
+            appendLine("- Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.BRAND}/${Build.DEVICE})")
+            appendLine("- Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), Build: ${Build.DISPLAY}")
+            appendLine("- Primary ABI: ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
+            appendLine("- Offline Payload Tag: `${KaoriosPayloadAssets.OFFLINE_TAG}`")
+            appendLine("- `/system/framework` readable: ${SystemFrameworkReader.isAvailable()}")
+            if (wd != null) {
+                appendLine("- Active workspace: `${wd.absolutePath}` (`${detectWorkMode(roots).name}`)")
+                if (actionState != null && actionState.scripts.isNotEmpty()) {
+                    appendLine("- Applied actions: ${actionState.scripts.entries.joinToString { "${it.key}=${it.value.tag}" }}")
+                }
+            } else {
+                appendLine("- Active workspace: none yet (call `prepare_workspace` after user confirms target)")
+            }
+            appendLine()
+            appendLine("## 2. MANDATORY: Interview the User BEFORE Patching")
+            appendLine("Do NOT run `run_actions` or `build_output` blindly right after connecting.")
+            appendLine("First ask the user concisely (in their language) to confirm these 5 items:")
+            appendLine("1. **Android version**: Android 13 / 14 / 15 / 16 / 17? (Detected on host device: Android ${Build.VERSION.RELEASE}, SDK ${Build.VERSION.SDK_INT})")
+            appendLine("2. **ROM / Firmware**: Stock AOSP, Pixel, HyperOS/MIUI, OneUI, ColorOS/OxygenOS, LineageOS, or Custom ROM? Patching `/system/framework` on this device or custom `.jar` paths?")
+            appendLine("3. **Pre-existing Kaorios / Custom Hooks**: Does the source ROM already include an older Kaorios (`com.android.internal.util.kaorios` / v1.0.x), `NTHooks`, `CertificateChainIfNeeded`, or other Keystore/PIF hooks?")
+            appendLine("4. **Patches to apply**: Which options from Section 3 does the user want?")
+            appendLine("5. **Output type**: Flashable Magisk/KernelSU `MODULE` zip (default) or patched `JAR`s only? Any custom export folder (e.g. `/sdcard/Download/KaoriosOut`)?")
+            appendLine()
+            appendLine("## 3. Available ActionScripts")
+            ActionsRegistry.all.forEach { entry ->
+                appendLine("- `${entry.script.id}` — **${entry.script.displayName}** (group=${entry.group.name}, ops=${entry.script.operations.size}): ${scriptCompatibilityNote(entry.script.id)}")
+            }
+            appendLine()
+            appendLine("## 4. Standard Execution Workflow")
+            appendLine("1. Run `list_system_jars` if patching on-device, then `prepare_workspace(mode='KAORIOS_PATCHER', paths=...)` (or `OTHER_JAR` for single jar).")
+            appendLine("2. If ROM has old Kaorios/NTHooks/custom ROM hooks, include `remove_hooks` BEFORE/WITH `kaoriostoolbox_206` (`run_actions` sorts by priority automatically). NEVER combine `kaoriostoolbox_206` and `update_kaorios_dex` in the same call.")
+            appendLine("3. Pass `patchMode='ALL'` when `remove_build_flag` (A17) is included; otherwise `patchMode='ORIGINAL'` or `patchMode='ALL'` both work.")
+            appendLine("4. Call `run_actions(scripts=[...], patchMode='ALL')` and immediately check BOTH the returned JSON `results`/`entries` AND `get_logs(limit=200)`.")
+            appendLine("5. Run `build_output(kind='MODULE', exportDir='/sdcard/Download/KaoriosOut')` and check `get_logs(limit=200)` for dex compile counts, verifier pass lines, and output path.")
+            appendLine()
+            appendLine("## 5. Self-Diagnosis & ROM Adaptation Loop (Read Debug Logs -> Inspect -> Fix Smali -> Rebuild)")
+            appendLine("If `run_actions` reports `ok: false`, any op returns non-zero / skipped unexpectedly, verifier fails, or `build_output` fails:")
+            appendLine("1. Call `get_logs(limit=300)` to read exact exception stack traces, failing class/method signatures, or banned-keyword conflicts.")
+            appendLine("2. Call `search_smali` and `read_smali` on the failing class in `framework_dex_decomp` or `services_dex_decomp`; use `decompile_to_java` when needed to understand ROM-specific logic (`HyperOS`, `OneUI`, `NTHooks`, custom ROM Keystore wrappers).")
+            appendLine("3. Common fixes using `write_smali` (remember `write_smali` automatically marks that `classesN` for compilation in `dex_edited.json`):")
+            appendLine("   - **Old hook / banned keyword (`NTHooks`, `CertificateChainIfNeeded`, old `Kaorios`)**: inspect the target method via `read_smali`, cleanly strip conflicting ROM hook instructions without breaking `.registers` or local flow, then re-run the script or apply the `KaoriosHook` call manually.")
+            appendLine("   - **Register limit / `/range` overflow**: ensure non-range `invoke-*` only uses `v0..v15`/`p0..`, or switch to `invoke-static/range` / increase `.registers` safely.")
+            appendLine("   - **Method signature or overload mismatch across ROMs**: locate the actual ROM overload with `search_smali(searchContent=true, query=...)` + `decompile_to_java`, adapt the hook call cleanly with `write_smali`.")
+            appendLine("   - **Android 15 `invoke-custom` verifier error**: run `remove_invoke_custom` or locate remaining `invoke-custom` in offending class via `search_smali(searchContent=true, query='invoke-custom')` and patch with `write_smali`.")
+            appendLine("   - **DEX 64K method limit overflow during build**: run `run_actions(scripts=['dex_redivision'], redivisionLimit=55000)`, check `get_logs`, then retry `build_output`.")
+            appendLine("4. Re-run `build_output` and inspect `get_logs` until build & all verifiers succeed cleanly before delivering the module path to the user.")
+        }
+    }
+
+    private fun scriptCompatibilityNote(id: String): String = when (id) {
+        "kaoriostoolbox_206" -> "Offline KaoriosToolbox 2.0.6+ payload dex + A13-A17 framework/services/systemserver hooks. Mutually exclusive with update_kaorios_dex."
+        "remove_hooks" -> "Strips pre-existing AOSP/Custom ROM/NTHooks/old Kaorios 1.0.9 hooks cleanly before patching."
+        "remove_invoke_custom" -> "Android 15 (A15) R8 invoke-custom fix for framework/services inner classes."
+        "remove_build_flag" -> "Android 17+ Build & Build\$VERSION field spoofing flags (requires patchMode='ALL' or 'BUILD')."
+        "dex_redivision" -> "Rebalances classes*.dex method counts when a dex nears the 64K limit."
+        "update_kaorios_dex" -> "Refreshes embedded Kaorios dex in a ROM that already has Kaorios hooks wired. Mutually exclusive with kaoriostoolbox_206."
+        "hide_dev_options" -> "Hides Developer Options / ADB / USB debugging flags in framework/settings."
+        "hide_app" -> "Package visibility / app hiding hooks inside services.jar."
+        "spoof_installed_source" -> "Installer package / Play Store install source spoofing hooks."
+        "disable_secure_flag" -> "Allows screenshots/screen recording in FLAG_SECURE windows."
+        else -> "Custom patch action."
+    }
+
     override suspend fun listSystemJars(): String = withContext(Dispatchers.IO) {
         val entries = SystemFrameworkReader.listJars()
         buildJsonObject {

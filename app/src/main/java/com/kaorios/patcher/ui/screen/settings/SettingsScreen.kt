@@ -239,8 +239,8 @@ fun SettingsScreen(onBack: () -> Unit) {
                 OutlinedButton(
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        val cmd = McpSetupHelper.buildCliCommand(endpointUrl, tokenText)
-                        clipboard.setText(AnnotatedString(cmd))
+                        val prompt = McpSetupHelper.buildAgentPrompt(endpointUrl, mcpState.localUrl, tokenText)
+                        clipboard.setText(AnnotatedString(prompt))
                         Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_cli_toast), Toast.LENGTH_SHORT).show()
                     }
                 ) {

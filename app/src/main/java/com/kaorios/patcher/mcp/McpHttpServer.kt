@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -95,7 +96,10 @@ class McpHttpServer(
     fun start(): Int {
         if (isRunning) return actualPort
         val bindAddr = InetAddress.getByName(host)
-        val ss = ServerSocket(port, 50, bindAddr)
+        val ss = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(bindAddr, port), 50)
+        }
         serverSocket = ss
         onLog("MCP HTTP server listening on $host:${ss.localPort}")
         acceptJob = scope.launch {
@@ -126,10 +130,11 @@ class McpHttpServer(
         var keepOpen = false
         try {
             socket.soTimeout = 30_000
+            socket.tcpNoDelay = true
             val input = BufferedInputStream(socket.getInputStream())
             val out = socket.getOutputStream()
 
-            val request = readHttpRequest(input) ?: return
+            val request = readHttpRequest(input, out) ?: return
             val pathOnly = request.target.substringBefore('?')
             val query = parseQuery(request.target.substringAfter('?', ""))
 
@@ -138,8 +143,8 @@ class McpHttpServer(
                 return
             }
 
-            if (pathOnly == "/health" && request.method.equals("GET", ignoreCase = true)) {
-                val body = """{"ok":true,"server":"kaorios-patcher-mcp","protocol":"${McpHandler.LATEST_PROTOCOL_VERSION}","endpoints":["/mcp","/sse"]}"""
+            if ((pathOnly == "/" || pathOnly == "/health") && request.method.equals("GET", ignoreCase = true)) {
+                val body = """{"ok":true,"server":"kaorios-patcher-mcp","protocol":"${McpHandler.LATEST_PROTOCOL_VERSION}","endpoints":["/mcp","/sse","/skill","/health"]}"""
                 writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), body.toByteArray(Charsets.UTF_8))
                 return
             }
@@ -155,6 +160,13 @@ class McpHttpServer(
                     )
                     return
                 }
+            }
+
+            if (pathOnly == "/skill" && request.method.equals("GET", ignoreCase = true)) {
+                val outcome = handler.handlePayload("""{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kaorios://skill/patch-workflow"}}""")
+                val rawJson = outcome.responseJson.orEmpty()
+                writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), rawJson.toByteArray(Charsets.UTF_8))
+                return
             }
 
             when {
@@ -261,7 +273,7 @@ class McpHttpServer(
         val body: ByteArray
     )
 
-    private fun readHttpRequest(input: BufferedInputStream): HttpRequest? {
+    private fun readHttpRequest(input: BufferedInputStream, out: OutputStream): HttpRequest? {
         val requestLine = readLineCrlf(input) ?: return null
         if (requestLine.isBlank()) return null
         val parts = requestLine.split(' ', limit = 3)
@@ -279,6 +291,11 @@ class McpHttpServer(
                 val v = line.substring(idx + 1).trim()
                 headers[k] = v
             }
+        }
+
+        if (headers["expect"]?.contains("100-continue", ignoreCase = true) == true) {
+            out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.UTF_8))
+            out.flush()
         }
 
         val te = headers["transfer-encoding"]?.lowercase()

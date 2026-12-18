@@ -2,24 +2,30 @@ package com.kaorios.patcher.mcp
 
 object McpSetupHelper {
 
-    fun buildCliCommand(url: String, token: String): String {
+    fun buildAgentPrompt(url: String, localUrl: String?, token: String): String {
         val cleanToken = token.trim()
         val cleanUrl = url.trim()
-        val isLocalOnly = "127.0.0.1" in cleanUrl || "localhost" in cleanUrl
-        val port = cleanUrl.substringAfterLast(':').substringBefore('/').toIntOrNull() ?: 8765
-        val authHeader = if (cleanToken.isNotEmpty()) """ --header "Authorization: Bearer $cleanToken"""" else ""
+        val cleanLocal = localUrl?.trim()?.takeIf { it.isNotEmpty() && it != cleanUrl }
+        val sseUrl = cleanUrl.removeSuffix("/mcp") + "/sse"
         return buildString {
-            if (isLocalOnly) {
-                appendLine("# 1) Forward port qua USB/ADB (bỏ qua nếu bật Mở qua LAN):")
-                appendLine("adb forward tcp:$port tcp:$port")
-                appendLine()
+            appendLine("Hãy kết nối tới MCP server của Kaorios Patcher để hỗ trợ mình patch framework/services:")
+            appendLine("- Streamable HTTP MCP: $cleanUrl")
+            if (cleanLocal != null) {
+                appendLine("- Localhost trên cùng thiết bị: $cleanLocal")
             }
-            appendLine("# Claude Code:")
-            appendLine("claude mcp add --transport http kaorios-patcher $cleanUrl$authHeader")
+            appendLine("- Legacy SSE fallback: $sseUrl")
+            if (cleanToken.isNotEmpty()) {
+                appendLine("- Header xác thực: Authorization: Bearer $cleanToken")
+            }
             appendLine()
-            appendLine("# Codex CLI:")
-            append("codex mcp add kaorios-patcher --url $cleanUrl")
-        }
+            appendLine("Quy trình bắt buộc sau khi kết nối:")
+            appendLine("1. Gọi `initialize`, sau đó gọi tool `get_patch_skill` (hoặc đọc resource `kaorios://skill/patch-workflow` / prompt `kaorios_patch_workflow`) và `patcher_status`.")
+            appendLine("2. Trước khi chạy action hay build, hãy hỏi rõ mình:")
+            appendLine("   - Phiên bản Android (13/14/15/16/17) và bản ROM đang dùng (HyperOS/MIUI, AOSP, Pixel, OneUI, Custom ROM...).")
+            appendLine("   - ROM nguồn có chứa sẵn hook Kaorios bản cũ / NTHooks / custom hook nào không.")
+            appendLine("   - Danh sách các patch muốn áp dụng (KaoriosToolbox 2.0.6+, Remove Hooks, Remove invoke-custom (A15), Remove Build Flag (A17), Disable SecureFlag, Hide Dev Options, Hide App, Spoof Installer Source, Dex Redivision...).")
+            appendLine("3. Sau khi mình xác nhận, dùng `prepare_workspace` -> `run_actions` -> `build_output`, đọc `get_logs` + `read_smali`/`decompile_to_java` nếu gặp lỗi/xung đột hook hoặc tràn thanh ghi và dùng `write_smali` tự sửa cho tương thích hoàn toàn với bản ROM của mình.")
+        }.trimEnd()
     }
 
     fun buildJsonConfig(url: String, token: String): String {

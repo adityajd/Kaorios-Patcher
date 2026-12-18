@@ -270,10 +270,10 @@
     <string name="mcp_port_label">Cổng (1024–65535)</string>
     <string name="mcp_token_label">Bearer token (tuỳ chọn)</string>
     <string name="mcp_copy_config">Chép JSON MCP</string>
-    <string name="mcp_copy_cli">Chép lệnh AI Agent</string>
+    <string name="mcp_copy_cli">Chép prompt AI</string>
     <string name="mcp_copied_toast">Đã chép JSON cấu hình MCP</string>
-    <string name="mcp_copied_cli_toast">Đã chép lệnh setup MCP cho AI Agent</string>
-    <string name="cd_copy_mcp_setup">Chép lệnh setup MCP cho AI Agent</string>
+    <string name="mcp_copied_cli_toast">Đã chép prompt kết nối MCP cho AI Agent</string>
+    <string name="cd_copy_mcp_setup">Chép prompt kết nối MCP cho AI Agent</string>
     <string name="mcp_stats_fmt">Yêu cầu đã xử lý: %1$d</string>
     <string name="mcp_notification_channel">Kaorios MCP Server</string>
     <string name="mcp_notification_title">Kaorios MCP Server đang chạy</string>

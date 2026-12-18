@@ -8,15 +8,24 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.kaorios.patcher.MainActivity
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.data.settings.EditorPrefs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -138,9 +147,14 @@ class McpForegroundService : Service() {
         private const val NOTIFICATION_ID = 4107
     }
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        acquireLocks()
         val port = intent?.getIntExtra(EXTRA_PORT, 8765) ?: 8765
         val lan = intent?.getBooleanExtra(EXTRA_LAN, false) ?: false
         ensureChannel()
@@ -150,7 +164,59 @@ class McpForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notif)
         }
-        return START_NOT_STICKY
+        if (!McpServerController.state.value.running) {
+            serviceScope.launch {
+                runCatching {
+                    val snap = EditorPrefs.flow(this@McpForegroundService).first()
+                    if (snap.mcpEnabled && !McpServerController.state.value.running) {
+                        McpServerController.start(this@McpForegroundService, snap.mcpPort, snap.mcpLanAccess, snap.mcpToken)
+                    }
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        releaseLocks()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(PowerManager::class.java)
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KaoriosPatcher:McpServer")
+                    .apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(6L * 60L * 60L * 1000L)
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                @Suppress("DEPRECATION")
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "KaoriosPatcher:McpWifi")
+                    .apply { setReferenceCounted(false) }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        wakeLock = null
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wifiLock = null
     }
 
     private fun ensureChannel() {

@@ -24,6 +24,8 @@ import kotlinx.serialization.json.putJsonObject
  */
 interface McpBackend {
     suspend fun patcherStatus(workDir: String?): String
+    suspend fun getPatchSkill(workDir: String?): String
+    suspend fun getScriptsCatalog(): String
     suspend fun listSystemJars(): String
     suspend fun prepareWorkspace(mode: String, paths: List<String>?): String
     suspend fun listFiles(workDir: String?, root: String?, subpath: String?, limit: Int): String
@@ -115,6 +117,8 @@ class McpHandler(
                 "tools/call" -> handleToolsCall(params)
                 "resources/list" -> handleResourcesList()
                 "resources/read" -> handleResourcesRead(params)
+                "prompts/list" -> handlePromptsList()
+                "prompts/get" -> handlePromptsGet(params)
                 else -> {
                     return if (isNotification) null
                     else errorObject(id!!, -32601, "Method not found: $method")
@@ -144,6 +148,7 @@ class McpHandler(
             putJsonObject("capabilities") {
                 putJsonObject("tools") { put("listChanged", false) }
                 putJsonObject("resources") { put("listChanged", false) }
+                putJsonObject("prompts") { put("listChanged", false) }
             }
             putJsonObject("serverInfo") {
                 put("name", "kaorios-patcher-mcp")
@@ -153,14 +158,18 @@ class McpHandler(
             put(
                 "instructions",
                 "Offline Android framework/services smali patcher & Magisk/KernelSU module builder. " +
-                    "Start with patcher_status or prepare_workspace, run run_actions(scripts=['kaoriostoolbox_206']), " +
-                    "then call build_output(kind='MODULE')."
+                    "ALWAYS start by calling `get_patch_skill` (or reading resource `kaorios://skill/patch-workflow` / prompt `kaorios_patch_workflow`). " +
+                    "Before running patches or building, ask the user about their Android version, ROM type, whether the ROM already contains older Kaorios/NTHooks/custom ROM hooks, and which patches they want. " +
+                    "Then run `prepare_workspace`, `run_actions`, and `build_output`, inspect `get_logs` + smali/Java if any hook conflicts or fails verification, repair with `write_smali` to match their ROM, and rebuild."
             )
         }
     }
 
     private fun handleToolsList(): JsonObject = buildJsonObject {
         putJsonArray("tools") {
+            add(toolSchema("get_patch_skill", "Get the interactive Kaorios Patcher AI Agent Skill (SOP), user interview checklist, live ROM telemetry, script catalog, and debug-log self-repair guide.") {
+                prop("workDir", "string", "Optional explicit workspace directory path")
+            })
             add(toolSchema("patcher_status", "Get active workspace, ActionState, dex_edited summary, available actions, and device API/ABI.") {
                 prop("workDir", "string", "Optional explicit workspace directory path; defaults to latest session")
             })
@@ -242,6 +251,7 @@ class McpHandler(
 
         return try {
             val text = when (name) {
+                "get_patch_skill" -> backend.getPatchSkill(args.str("workDir"))
                 "patcher_status" -> backend.patcherStatus(args.str("workDir"))
                 "list_system_jars" -> backend.listSystemJars()
                 "prepare_workspace" -> backend.prepareWorkspace(
@@ -304,6 +314,18 @@ class McpHandler(
     private fun handleResourcesList(): JsonObject = buildJsonObject {
         putJsonArray("resources") {
             add(buildJsonObject {
+                put("uri", "kaorios://skill/patch-workflow")
+                put("name", "Kaorios Patcher Agent Skill")
+                put("description", "Mandatory AI Agent workflow: interview user (Android, ROM, old hooks, desired patches), patch, analyze debug logs, and self-repair smali for the target ROM.")
+                put("mimeType", "text/markdown")
+            })
+            add(buildJsonObject {
+                put("uri", "kaorios://catalog/scripts")
+                put("name", "Patch Scripts Catalog")
+                put("description", "Full list of built-in ActionScripts with IDs, Android version compatibility, and hook conflict rules.")
+                put("mimeType", "application/json")
+            })
+            add(buildJsonObject {
                 put("uri", "kaorios://workspace/status")
                 put("name", "Workspace Status")
                 put("description", "Active workspace path, roots, ActionState, and edited dex entries.")
@@ -322,6 +344,8 @@ class McpHandler(
         val uri = params["uri"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalArgumentException("Missing resource uri")
         val (mime, content) = when (uri) {
+            "kaorios://skill/patch-workflow" -> "text/markdown" to backend.getPatchSkill(null)
+            "kaorios://catalog/scripts" -> "application/json" to backend.getScriptsCatalog()
             "kaorios://workspace/status" -> "application/json" to backend.patcherStatus(null)
             "kaorios://logs/recent" -> "text/plain" to backend.getLogs(200, null)
             else -> throw IllegalArgumentException("Unknown resource uri: $uri")
@@ -332,6 +356,74 @@ class McpHandler(
                     put("uri", uri)
                     put("mimeType", mime)
                     put("text", content)
+                })
+            }
+        }
+    }
+
+    private fun handlePromptsList(): JsonObject = buildJsonObject {
+        putJsonArray("prompts") {
+            add(buildJsonObject {
+                put("name", "kaorios_patch_workflow")
+                put("title", "Kaorios Patcher Interactive ROM Workflow")
+                put("description", "Guided skill for interviewing the user (Android version, ROM, existing Kaorios/custom hooks, desired patches), building, debugging logs, and adapting smali to fit their ROM.")
+                putJsonArray("arguments") {
+                    add(buildJsonObject {
+                        put("name", "android_version")
+                        put("description", "Target Android version (e.g. 14, 15, 16, 17)")
+                        put("required", false)
+                    })
+                    add(buildJsonObject {
+                        put("name", "rom_name")
+                        put("description", "Target ROM/firmware (e.g. HyperOS, AOSP, Pixel, OneUI)")
+                        put("required", false)
+                    })
+                    add(buildJsonObject {
+                        put("name", "has_old_kaorios")
+                        put("description", "Whether the ROM already ships older Kaorios, NTHooks, or custom ROM hooks")
+                        put("required", false)
+                    })
+                    add(buildJsonObject {
+                        put("name", "patches")
+                        put("description", "Comma-separated requested patches/scripts")
+                        put("required", false)
+                    })
+                }
+            })
+        }
+    }
+
+    private suspend fun handlePromptsGet(params: JsonObject): JsonObject {
+        val name = params["name"]?.jsonPrimitive?.contentOrNull
+            ?: throw IllegalArgumentException("Missing prompt name")
+        if (name != "kaorios_patch_workflow") {
+            throw IllegalArgumentException("Unknown prompt: $name")
+        }
+        val args = params["arguments"] as? JsonObject ?: JsonObject(emptyMap())
+        val skill = backend.getPatchSkill(null)
+        val contextHint = buildString {
+            val av = args.str("android_version")
+            val rom = args.str("rom_name")
+            val old = args.str("has_old_kaorios")
+            val patches = args.str("patches")
+            if (!av.isNullOrBlank() || !rom.isNullOrBlank() || !old.isNullOrBlank() || !patches.isNullOrBlank()) {
+                appendLine("## User-supplied parameters")
+                av?.let { appendLine("- android_version: $it") }
+                rom?.let { appendLine("- rom_name: $it") }
+                old?.let { appendLine("- has_old_kaorios: $it") }
+                patches?.let { appendLine("- patches: $it") }
+                appendLine()
+            }
+        }
+        return buildJsonObject {
+            put("description", "Kaorios Patcher Interactive ROM Workflow Skill")
+            putJsonArray("messages") {
+                add(buildJsonObject {
+                    put("role", "user")
+                    putJsonObject("content") {
+                        put("type", "text")
+                        put("text", contextHint + skill)
+                    }
                 })
             }
         }
