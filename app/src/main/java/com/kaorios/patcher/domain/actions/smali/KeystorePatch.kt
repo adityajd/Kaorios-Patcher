@@ -58,6 +58,32 @@ object KeystorePatch {
             return patchGenerator(strippedContent, update = false)
         }
 
+        // Gỡ hook initGenerateSoftwareKeyPair của ROM/mod khác (vd: NTHooks) nếu đang chiếm
+        // local cuối trước khi chèn KaoriosHook để không đẩy p0 vượt quá ngưỡng 4-bit (v15).
+        if ("->initGenerateSoftwareKeyPair(Ljava/lang/Object;)Ljava/security/KeyPair;" in methodBody) {
+            val vendorGenHookRe = Regex(
+                "(?m)^[ \\t]*invoke-static(?:/range)?\\s*\\{p0(?:\\s*\\.\\.\\s*p0)?\\},\\s*" +
+                    "L[^\\s;]+;->initGenerateSoftwareKeyPair\\(Ljava/lang/Object;\\)Ljava/security/KeyPair;[^\\n]*\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                    "[ \\t]*move-result-object\\s+[vp]\\d+\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                    "[ \\t]*if-eqz[^\\n]*\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                    "[ \\t]*return-object\\s+[vp]\\d+\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                    "[ \\t]*:[\\w$]+[^\\n]*\\n?"
+            )
+            if (vendorGenHookRe.findAll(methodBody).count() == 1) {
+                val strippedBody = runCatching {
+                    removeLegacyRegisterHook(methodBody, vendorGenHookRe, 1)
+                }.getOrNull()
+                if (strippedBody != null) {
+                    val strippedContent = content.substring(0, start) + strippedBody + content.substring(end)
+                    return patchGenerator(strippedContent, update = false)
+                }
+            }
+        }
+
         val match = REGISTER_DIRECTIVE.find(methodBody)
             ?: error(".registers or .locals directive not found in generateKeyPair")
 

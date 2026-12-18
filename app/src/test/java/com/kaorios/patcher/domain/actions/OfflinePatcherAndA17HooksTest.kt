@@ -285,8 +285,11 @@ class OfflinePatcherAndA17HooksTest {
                 move-result-object v14
                 if-eqz v14, :cond_7
                 return-object v14
+                .line 783
                 :cond_7
+                iget-object v0, p0, Landroid/security/keystore2/AndroidKeyStoreKeyPairGeneratorSpi;->mKeyStore:Landroid/security/KeyStore2;
                 invoke-static/range {v7 .. v12}, Landroid/example/Helper;->touch(IIIIII)V
+                invoke-direct {p0}, Landroid/security/keystore2/AndroidKeyStoreKeyPairGeneratorSpi;->constructKeyGenerationArguments()Ljava/util/Collection;
                 const/4 v0, 0x0
                 return-object v0
             .end method
@@ -295,6 +298,8 @@ class OfflinePatcherAndA17HooksTest {
         val genRes = TargetPatcher.apply("AndroidKeyStoreKeyPairGeneratorSpi.smali", generatorSmali)
         assertEquals(genRes.error, TargetStatus.PATCHED, genRes.status)
         assertTrue(genRes.content.contains("KaoriosHook;->initGenerateSoftwareKeyPair"))
+        assertTrue(!genRes.content.contains("NTHooks;->initGenerateSoftwareKeyPair"))
+        assertTrue(genRes.content.contains(".registers 16"))
         assertTrue(genRes.content.contains("invoke-static/range {v7 .. v12}"))
         KeystorePatch.verifyGenerator(genRes.content)
         assertEquals(false, KeystorePatch.patchGenerator(genRes.content).second)
