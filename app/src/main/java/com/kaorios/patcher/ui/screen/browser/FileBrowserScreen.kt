@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
@@ -52,8 +54,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -90,6 +94,7 @@ import com.kaorios.patcher.domain.actions.PatchMode
 import com.kaorios.patcher.domain.actions.ScriptGroup
 import com.kaorios.patcher.domain.actions.scripts.DexRedivisionScript
 import com.kaorios.patcher.domain.actions.scripts.DisableSecureFlagScript
+import com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script
 import com.kaorios.patcher.domain.actions.scripts.RemoveHooksScript
 import com.kaorios.patcher.domain.actions.scripts.UpdateKaoriosDexScript
 import com.kaorios.patcher.domain.model.WorkMode
@@ -976,6 +981,16 @@ private fun ScriptPickerDialog(
     }
     // Mode 1 là mặc định của patcher 2.0.6.2 — chỉ bật thêm Build spoof khi người dùng chọn.
     var patchMode by remember { mutableStateOf(PatchMode.ORIGINAL) }
+    var showMoreOptions by remember { mutableStateOf(false) }
+    val coreIds = remember {
+        setOf(
+            KaoriosToolbox206Script.id,
+            UpdateKaoriosDexScript.id,
+            RemoveHooksScript.id,
+            DisableSecureFlagScript.id,
+            DexRedivisionScript.id
+        )
+    }
     // Mutual exclusion: TOOLBOX trong group TOOLBOX, UPDATE trong group UPDATE.
     // Ngoài ra TOOLBOX và UPDATE loại trừ lẫn nhau (cả 2 cùng import dex sẽ xung đột).
     fun toggle(entry: ActionsRegistry.Entry) {
@@ -997,16 +1012,14 @@ private fun ScriptPickerDialog(
         selected[id] = newVal
     }
 
-    // Script chỉ có op BUILD (Remove Build Flag) không chạy được ở mode 1: ActionRunner coi
-    // "không còn op nào thuộc mode" là lỗi và dừng cả lượt chạy. Ẩn khỏi danh sách thay vì
-    // để nó giết các script phía sau.
+    // Script chỉ có op BUILD (Remove Build Flag) không chạy được ở mode 1.
     fun runsInMode(entry: ActionsRegistry.Entry) =
         entry.script.operations.isEmpty() || entry.script.operations.any { patchMode.includes(it.patchMode) }
     val visible = all.filter(::runsInMode)
+    val primaryVisible = visible.filter { it.script.id in coreIds }
+    val extraVisible = visible.filter { it.script.id !in coreIds }
+    val extraSelectedCount = extraVisible.count { selected[it.script.id] == true }
     val chosen = all.filter { selected[it.script.id] == true && runsInMode(it) }
-    // Cho phép script có operations rỗng nhưng chạy được toàn bộ trong afterCommit:
-    // - DexRedivisionScript: redivide classes ở tầng folder.
-    // - UpdateKaoriosDexScript: xóa folder kaorios/kousei + import dex mới.
     val zeroOpAllowed = setOf(DexRedivisionScript.id, UpdateKaoriosDexScript.id)
     val hasEmpty = chosen.any { it.script.operations.isEmpty() && it.script.id !in zeroOpAllowed }
 
@@ -1014,99 +1027,79 @@ private fun ScriptPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.browser_script_picker_title)) },
         text = {
-            Column(Modifier.heightIn(min = 200.dp, max = 520.dp)) {
-                Text(
-                    stringResource(R.string.browser_patch_mode_title),
-                    style = MaterialTheme.typography.labelMedium
-                )
-                PatchMode.entries.forEach { mode ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .combinedClickable(
-                                onClick = { patchMode = mode },
-                                onLongClick = {}
-                            )
-                            .padding(vertical = 2.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
+            Column(Modifier.heightIn(min = 200.dp, max = 480.dp)) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    PatchMode.entries.forEachIndexed { idx, mode ->
+                        SegmentedButton(
                             selected = patchMode == mode,
-                            onClick = { patchMode = mode }
-                        )
-                        Text(
-                            stringResource(
-                                when (mode) {
-                                    PatchMode.ORIGINAL -> R.string.browser_patch_mode_original
-                                    PatchMode.BUILD -> R.string.browser_patch_mode_build
-                                    PatchMode.ALL -> R.string.browser_patch_mode_all
-                                }
-                            ),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                            onClick = { patchMode = mode },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = PatchMode.entries.size)
+                        ) {
+                            Text(
+                                stringResource(
+                                    when (mode) {
+                                        PatchMode.ORIGINAL -> R.string.browser_patch_mode_short_original
+                                        PatchMode.BUILD -> R.string.browser_patch_mode_short_build
+                                        PatchMode.ALL -> R.string.browser_patch_mode_short_all
+                                    }
+                                ),
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
-                if (patchMode != PatchMode.ORIGINAL) {
-                    Text(
-                        stringResource(R.string.browser_patch_mode_hint),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Spacer(Modifier.size(8.dp))
-                Text(
-                    stringResource(R.string.browser_script_picker_intro),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Spacer(Modifier.size(8.dp))
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(visible, key = { it.script.id }) { entry ->
-                        val checked = selected[entry.script.id] == true
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .combinedClickable(onClick = { toggle(entry) }, onLongClick = {})
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { toggle(entry) }
-                            )
-                            Spacer(Modifier.size(4.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.script.displayName, fontWeight = FontWeight.Medium)
-                                val tagPrefix = when {
-                                    entry.script.id == RemoveHooksScript.id ->
-                                        stringResource(R.string.browser_script_tag_remove)
-                                    entry.group == ScriptGroup.TOOLBOX ->
-                                        stringResource(R.string.browser_script_group_toolbox)
-                                    entry.group == ScriptGroup.UPDATE ->
-                                        stringResource(R.string.browser_script_group_update)
-                                    entry.group == ScriptGroup.REBUILD ->
-                                        stringResource(R.string.browser_script_tag_rebuild)
-                                    else -> ""
-                                }
-                                val opSuffix = if (entry.isExperimental) {
-                                        stringResource(
-                                            R.string.browser_script_experimental_fmt,
-                                            entry.script.operations.size
-                                        )
-                                } else {
-                                    stringResource(R.string.browser_script_op_count_fmt, entry.script.operations.size)
-                                }
+                    items(primaryVisible, key = { it.script.id }) { entry ->
+                        ScriptOptionRow(
+                            entry = entry,
+                            checked = selected[entry.script.id] == true,
+                            onToggle = { toggle(entry) }
+                        )
+                    }
+                    if (extraVisible.isNotEmpty()) {
+                        item(key = "__more_toggle__") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = { showMoreOptions = !showMoreOptions },
+                                        onLongClick = {}
+                                    )
+                                    .padding(vertical = 8.dp, horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (showMoreOptions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.size(8.dp))
                                 Text(
-                                    tagPrefix + opSuffix,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = if (extraSelectedCount > 0) {
+                                        stringResource(R.string.browser_script_more_selected_fmt, extraSelectedCount)
+                                    } else {
+                                        stringResource(R.string.browser_script_more_fmt, extraVisible.size)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        if (showMoreOptions) {
+                            items(extraVisible, key = { it.script.id }) { entry ->
+                                ScriptOptionRow(
+                                    entry = entry,
+                                    checked = selected[entry.script.id] == true,
+                                    onToggle = { toggle(entry) }
                                 )
                             }
                         }
                     }
                 }
                 if (hasEmpty) {
-                    Spacer(Modifier.size(8.dp))
+                    Spacer(Modifier.size(6.dp))
                     Text(
                         stringResource(R.string.browser_script_experimental_warn),
                         style = MaterialTheme.typography.bodySmall,
@@ -1125,6 +1118,31 @@ private fun ScriptPickerDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
         }
     )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ScriptOptionRow(
+    entry: ActionsRegistry.Entry,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = onToggle, onLongClick = {})
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = { onToggle() })
+        Spacer(Modifier.size(4.dp))
+        Text(
+            text = entry.script.displayName,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+    }
 }
 
 @Composable

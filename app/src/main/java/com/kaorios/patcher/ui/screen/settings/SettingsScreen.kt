@@ -1,5 +1,6 @@
 package com.kaorios.patcher.ui.screen.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -7,11 +8,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -21,18 +29,26 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.settings.EditorPrefs
+import com.kaorios.patcher.mcp.McpServerController
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -58,6 +74,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .padding(inner)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
             Text(
@@ -132,6 +149,113 @@ fun SettingsScreen(onBack: () -> Unit) {
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = themeKeys.size)
                     ) { Text(themeLabels[idx]) }
                 }
+            }
+
+            Spacer(Modifier.size(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.size(16.dp))
+
+            val mcpState by McpServerController.state.collectAsState()
+            val clipboard = LocalClipboardManager.current
+            var portText by remember(snapshot.mcpPort) { mutableStateOf(snapshot.mcpPort.toString()) }
+            var tokenText by remember(snapshot.mcpToken) { mutableStateOf(snapshot.mcpToken) }
+
+            Text(
+                stringResource(R.string.mcp_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.size(8.dp))
+
+            SwitchRow(
+                label = stringResource(R.string.mcp_enable_switch),
+                checked = mcpState.running,
+                onChanged = { on ->
+                    val parsedPort = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: snapshot.mcpPort
+                    scope.launch {
+                        EditorPrefs.update(ctx) {
+                            copy(mcpEnabled = on, mcpPort = parsedPort, mcpToken = tokenText.trim())
+                        }
+                        if (on) McpServerController.start(ctx, parsedPort, snapshot.mcpLanAccess, tokenText.trim())
+                        else McpServerController.stop(ctx)
+                    }
+                }
+            )
+            SwitchRow(
+                label = stringResource(R.string.mcp_lan_switch),
+                checked = snapshot.mcpLanAccess,
+                onChanged = { lan ->
+                    val parsedPort = portText.toIntOrNull()?.coerceIn(1024, 65535) ?: snapshot.mcpPort
+                    scope.launch {
+                        EditorPrefs.update(ctx) { copy(mcpLanAccess = lan, mcpPort = parsedPort) }
+                        if (mcpState.running) {
+                            McpServerController.start(ctx, parsedPort, lan, tokenText.trim())
+                        }
+                    }
+                }
+            )
+
+            Row(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text(stringResource(R.string.mcp_port_label)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.weight(0.45f)
+                )
+                Spacer(Modifier.size(8.dp))
+                OutlinedTextField(
+                    value = tokenText,
+                    onValueChange = { tokenText = it },
+                    label = { Text(stringResource(R.string.mcp_token_label)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.55f)
+                )
+            }
+
+            Spacer(Modifier.size(8.dp))
+            val endpointUrl = mcpState.lanUrl ?: mcpState.localUrl
+            Text(
+                text = if (mcpState.running) stringResource(R.string.mcp_subtitle_running_fmt, endpointUrl)
+                else stringResource(R.string.mcp_subtitle_stopped),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = if (mcpState.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            mcpState.error?.let { err ->
+                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            if (mcpState.requestsHandled > 0) {
+                Text(
+                    stringResource(R.string.mcp_stats_fmt, mcpState.requestsHandled),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(Modifier.size(8.dp))
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val tokenPart = if (tokenText.isNotBlank()) {
+                        """,\n      "headers": { "Authorization": "Bearer ${tokenText.trim()}" }"""
+                    } else ""
+                    val snippet = """
+                        {
+                          "mcpServers": {
+                            "kaorios-patcher": {
+                              "url": "$endpointUrl"$tokenPart
+                            }
+                          }
+                        }
+                    """.trimIndent()
+                    clipboard.setText(AnnotatedString(snippet))
+                    Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_toast), Toast.LENGTH_SHORT).show()
+                }
+            ) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(8.dp))
+                Text(stringResource(R.string.mcp_copy_config))
             }
         }
     }

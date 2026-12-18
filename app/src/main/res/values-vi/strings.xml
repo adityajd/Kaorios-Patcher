@@ -254,4 +254,25 @@
     <string name="editor_ref_name_line">name=%1$s</string>
     <string name="editor_ref_desc_line">desc=%1$s</string>
     <string name="editor_ref_type_line">type=%1$s</string>
+
+    <!-- ================= Minimalist options & MCP ================= -->
+    <string name="browser_patch_mode_short_original">Hooks</string>
+    <string name="browser_patch_mode_short_build">Build A17</string>
+    <string name="browser_patch_mode_short_all">Tất cả A17</string>
+    <string name="browser_script_more_fmt">Tuỳ chọn nâng cao (%1$d)</string>
+    <string name="browser_script_more_selected_fmt">Tuỳ chọn nâng cao (%1$d đã chọn)</string>
+
+    <string name="mcp_title">MCP Server</string>
+    <string name="mcp_subtitle_stopped">Model Context Protocol · Đang tắt</string>
+    <string name="mcp_subtitle_running_fmt">Đang lắng nghe: %1$s</string>
+    <string name="mcp_enable_switch">Bật MCP Server</string>
+    <string name="mcp_lan_switch">Mở qua LAN (0.0.0.0)</string>
+    <string name="mcp_port_label">Cổng (1024–65535)</string>
+    <string name="mcp_token_label">Bearer token (tuỳ chọn)</string>
+    <string name="mcp_copy_config">Chép cấu hình MCP</string>
+    <string name="mcp_copied_toast">Đã chép JSON cấu hình MCP</string>
+    <string name="mcp_stats_fmt">Yêu cầu đã xử lý: %1$d</string>
+    <string name="mcp_notification_channel">Kaorios MCP Server</string>
+    <string name="mcp_notification_title">Kaorios MCP Server đang chạy</string>
+    <string name="mcp_notification_body_fmt">Endpoint %1$s</string>
 </resources>

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -21,6 +22,10 @@ object EditorPrefs {
     private val KEY_AUTO_SAVE = booleanPreferencesKey("auto_save")
     private val KEY_THEME_OVERRIDE = stringPreferencesKey("theme_override")
     private val KEY_TAB_INDENT = booleanPreferencesKey("tab_indent")
+    private val KEY_MCP_ENABLED = booleanPreferencesKey("mcp_enabled")
+    private val KEY_MCP_PORT = intPreferencesKey("mcp_port")
+    private val KEY_MCP_LAN = booleanPreferencesKey("mcp_lan")
+    private val KEY_MCP_TOKEN = stringPreferencesKey("mcp_token")
 
     data class Snapshot(
         val fontSize: Float = 14f,
@@ -28,7 +33,11 @@ object EditorPrefs {
         val lineNumber: Boolean = true,
         val autoSave: Boolean = false,
         val themeOverride: String = "system", // "system" | "dark" | "light"
-        val tabIndent: Boolean = false
+        val tabIndent: Boolean = false,
+        val mcpEnabled: Boolean = false,
+        val mcpPort: Int = 8765,
+        val mcpLanAccess: Boolean = false,
+        val mcpToken: String = ""
     )
 
     fun flow(ctx: Context): Flow<Snapshot> = ctx.editorDataStore.data.map { p ->
@@ -38,7 +47,11 @@ object EditorPrefs {
             lineNumber = p[KEY_LINE_NUMBER] ?: true,
             autoSave = p[KEY_AUTO_SAVE] ?: false,
             themeOverride = p[KEY_THEME_OVERRIDE] ?: "system",
-            tabIndent = p[KEY_TAB_INDENT] ?: false
+            tabIndent = p[KEY_TAB_INDENT] ?: false,
+            mcpEnabled = p[KEY_MCP_ENABLED] ?: false,
+            mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
+            mcpLanAccess = p[KEY_MCP_LAN] ?: false,
+            mcpToken = p[KEY_MCP_TOKEN] ?: ""
         )
     }
 
@@ -50,7 +63,11 @@ object EditorPrefs {
                 lineNumber = p[KEY_LINE_NUMBER] ?: true,
                 autoSave = p[KEY_AUTO_SAVE] ?: false,
                 themeOverride = p[KEY_THEME_OVERRIDE] ?: "system",
-                tabIndent = p[KEY_TAB_INDENT] ?: false
+                tabIndent = p[KEY_TAB_INDENT] ?: false,
+                mcpEnabled = p[KEY_MCP_ENABLED] ?: false,
+                mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
+                mcpLanAccess = p[KEY_MCP_LAN] ?: false,
+                mcpToken = p[KEY_MCP_TOKEN] ?: ""
             )
             val next = current.mutator()
             p[KEY_FONT_SIZE] = next.fontSize
@@ -59,6 +76,10 @@ object EditorPrefs {
             p[KEY_AUTO_SAVE] = next.autoSave
             p[KEY_THEME_OVERRIDE] = next.themeOverride
             p[KEY_TAB_INDENT] = next.tabIndent
+            p[KEY_MCP_ENABLED] = next.mcpEnabled
+            p[KEY_MCP_PORT] = next.mcpPort.coerceIn(1024, 65535)
+            p[KEY_MCP_LAN] = next.mcpLanAccess
+            p[KEY_MCP_TOKEN] = next.mcpToken
         }
     }
 }

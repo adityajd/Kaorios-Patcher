@@ -1,0 +1,501 @@
+package com.kaorios.patcher.mcp
+
+import android.content.Context
+import android.os.Build
+import com.kaorios.patcher.data.framework.SystemFrameworkReader
+import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.data.workspace.DexEditedStore
+import com.kaorios.patcher.data.workspace.Workspace
+import com.kaorios.patcher.domain.actions.ActionRunner
+import com.kaorios.patcher.domain.actions.ActionState
+import com.kaorios.patcher.domain.actions.ActionsRegistry
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
+import com.kaorios.patcher.domain.actions.PatchMode
+import com.kaorios.patcher.domain.actions.Toolbox206Config
+import com.kaorios.patcher.domain.actions.UpdateKaoriosDexConfig
+import com.kaorios.patcher.domain.actions.scripts.DexRedivisionScript
+import com.kaorios.patcher.domain.model.WorkMode
+import com.kaorios.patcher.domain.usecase.BuildUseCase
+import com.kaorios.patcher.domain.usecase.PrepareWorkspaceUseCase
+import com.kaorios.patcher.editor.Smali2Java
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+import java.io.File
+
+/**
+ * Connects [McpHandler] tool calls to KaoriosPatcher's real workspace,
+ * action scripts, JADX decompiler, and Magisk/KernelSU module builder.
+ */
+class AndroidMcpBackend(private val ctx: Context) : McpBackend {
+
+    private val mutationMutex = Mutex()
+    @Volatile
+    private var activeWorkDir: File? = null
+
+    private fun resolveWorkDir(explicit: String?, required: Boolean = true): File? {
+        val candidate = explicit?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: activeWorkDir?.takeIf { it.isDirectory }
+            ?: Workspace.rootDir(ctx).listFiles()
+                ?.filter { it.isDirectory }
+                ?.maxByOrNull { it.lastModified() }
+        if (candidate != null && candidate.isDirectory) {
+            activeWorkDir = candidate
+            return candidate
+        }
+        if (required) {
+            error("No active workspace found. Call prepare_workspace first or pass workDir.")
+        }
+        return null
+    }
+
+    private fun resolveSafePath(baseDir: File, relativeOrChild: String): File {
+        val raw = File(relativeOrChild)
+        val resolved = if (raw.isAbsolute) raw.canonicalFile else File(baseDir, relativeOrChild).canonicalFile
+        val basePath = baseDir.canonicalFile.toPath()
+        require(resolved.toPath().startsWith(basePath)) {
+            "Path escapes workspace boundary: $relativeOrChild"
+        }
+        return resolved
+    }
+
+    private fun findDecompRoots(workDir: File): List<File> =
+        workDir.listFiles()
+            ?.filter { it.isDirectory && it.name.endsWith("_dex_decomp") }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+    private fun detectWorkMode(roots: List<File>): WorkMode {
+        val names = roots.map { it.name.removeSuffix("_dex_decomp") }.toSet()
+        return if (names.containsAll(setOf("framework", "services"))) WorkMode.KAORIOS_PATCHER else WorkMode.OTHER_JAR
+    }
+
+    override suspend fun patcherStatus(workDir: String?): String = withContext(Dispatchers.IO) {
+        val wd = resolveWorkDir(workDir, required = false)
+        val roots = if (wd != null) findDecompRoots(wd) else emptyList()
+        val actionState = wd?.let { ActionState.read(it) }
+
+        buildJsonObject {
+            put("offlinePayloadTag", KaoriosPayloadAssets.OFFLINE_TAG)
+            putJsonObject("device") {
+                put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+                put("androidRelease", Build.VERSION.RELEASE)
+                put("sdkInt", Build.VERSION.SDK_INT)
+                put("abi", Build.SUPPORTED_ABIS.firstOrNull().orEmpty())
+                put("systemFrameworkReadable", SystemFrameworkReader.isAvailable())
+            }
+            if (wd != null) {
+                putJsonObject("workspace") {
+                    put("workDir", wd.absolutePath)
+                    put("mode", detectWorkMode(roots).name)
+                    putJsonArray("roots") {
+                        roots.forEach { root ->
+                            val edited = DexEditedStore.read(root)
+                            add(buildJsonObject {
+                                put("name", root.name)
+                                put("dexCount", edited.size)
+                                putJsonArray("markedForBuild") {
+                                    edited.filterValues { it.value == 1 }.keys.forEach {
+                                        add(kotlinx.serialization.json.JsonPrimitive(it))
+                                    }
+                                }
+                            })
+                        }
+                    }
+                    putJsonObject("actionState") {
+                        actionState?.scripts?.forEach { (id, entry) ->
+                            put(id, entry.tag)
+                        }
+                    }
+                }
+            } else {
+                put("workspace", kotlinx.serialization.json.JsonNull)
+            }
+            putJsonArray("availableScripts") {
+                ActionsRegistry.all.forEach { entry ->
+                    add(buildJsonObject {
+                        put("id", entry.script.id)
+                        put("displayName", entry.script.displayName)
+                        put("group", entry.group.name)
+                        put("opCount", entry.script.operations.size)
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    override suspend fun listSystemJars(): String = withContext(Dispatchers.IO) {
+        val entries = SystemFrameworkReader.listJars()
+        buildJsonObject {
+            put("readable", SystemFrameworkReader.isAvailable())
+            putJsonArray("jars") {
+                entries.forEach { e ->
+                    add(buildJsonObject {
+                        put("name", e.file.name)
+                        put("path", e.file.absolutePath)
+                        put("sizeBytes", e.sizeBytes)
+                        put("canRead", e.file.canRead())
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    override suspend fun prepareWorkspace(mode: String, paths: List<String>?): String =
+        mutationMutex.withLock {
+            val workMode = runCatching { WorkMode.valueOf(mode.uppercase()) }
+                .getOrElse { throw IllegalArgumentException("Unsupported mode '$mode'. Use KAORIOS_PATCHER or OTHER_JAR.") }
+
+            val jarInputs = when (workMode) {
+                WorkMode.KAORIOS_PATCHER -> {
+                    val targets = if (!paths.isNullOrEmpty()) {
+                        require(paths.size == 2) { "KAORIOS_PATCHER requires [framework.jar, services.jar] or omit paths." }
+                        paths
+                    } else {
+                        listOf("/system/framework/framework.jar", "/system/framework/services.jar")
+                    }
+                    listOf(
+                        PrepareWorkspaceUseCase.Input.JarInput(
+                            logicalName = "framework",
+                            displayName = File(targets[0]).name,
+                            source = PrepareWorkspaceUseCase.Input.Source.FilePath(targets[0])
+                        ),
+                        PrepareWorkspaceUseCase.Input.JarInput(
+                            logicalName = "services",
+                            displayName = File(targets[1]).name,
+                            source = PrepareWorkspaceUseCase.Input.Source.FilePath(targets[1])
+                        )
+                    )
+                }
+                WorkMode.OTHER_JAR -> {
+                    val target = paths?.firstOrNull()
+                        ?: throw IllegalArgumentException("OTHER_JAR requires paths=['/path/to/target.jar'].")
+                    val name = File(target).name
+                    val logical = name.removeSuffix(".jar").replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .ifEmpty { "input" }
+                    listOf(
+                        PrepareWorkspaceUseCase.Input.JarInput(
+                            logicalName = logical,
+                            displayName = name,
+                            source = PrepareWorkspaceUseCase.Input.Source.FilePath(target)
+                        )
+                    )
+                }
+            }
+
+            val session = PrepareWorkspaceUseCase(ctx).invoke(
+                PrepareWorkspaceUseCase.Input(mode = workMode, inputs = jarInputs)
+            )
+            val wd = File(session.workDir)
+            activeWorkDir = wd
+
+            buildJsonObject {
+                put("ok", true)
+                put("workDir", session.workDir)
+                put("mode", session.mode.name)
+                putJsonArray("slots") {
+                    session.slots.forEach { slot ->
+                        add(buildJsonObject {
+                            put("logicalName", slot.logicalName)
+                            put("originalFileName", slot.originalFileName)
+                            put("dexDecompDir", slot.dexDecompDir)
+                        })
+                    }
+                }
+            }.toString()
+        }
+
+    override suspend fun listFiles(workDir: String?, root: String?, subpath: String?, limit: Int): String =
+        withContext(Dispatchers.IO) {
+            val wd = resolveWorkDir(workDir)!!
+            val base = if (!root.isNullOrBlank()) resolveSafePath(wd, root) else wd
+            val targetDir = if (!subpath.isNullOrBlank()) resolveSafePath(base, subpath) else base
+            require(targetDir.isDirectory) { "Not a directory: ${targetDir.relativeTo(wd).path}" }
+
+            val items = targetDir.listFiles()
+                ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+                ?.take(limit)
+                ?: emptyList()
+
+            buildJsonObject {
+                put("workDir", wd.absolutePath)
+                put("dir", targetDir.relativeTo(wd).path.replace('\\', '/').ifEmpty { "." })
+                putJsonArray("entries") {
+                    items.forEach { f ->
+                        add(buildJsonObject {
+                            put("name", f.name)
+                            put("path", f.relativeTo(wd).path.replace('\\', '/'))
+                            put("isDir", f.isDirectory)
+                            put("sizeBytes", if (f.isFile) f.length() else 0L)
+                        })
+                    }
+                }
+            }.toString()
+        }
+
+    override suspend fun searchSmali(
+        workDir: String?,
+        query: String,
+        searchContent: Boolean,
+        maxResults: Int
+    ): String = withContext(Dispatchers.IO) {
+        val wd = resolveWorkDir(workDir)!!
+        val roots = findDecompRoots(wd)
+        val q = query.trim()
+        require(q.isNotEmpty()) { "Query must not be empty" }
+
+        val matches = mutableListOf<JsonObject>()
+        outer@ for (root in roots) {
+            val seq = root.walkTopDown().filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
+            for (file in seq) {
+                if (matches.size >= maxResults) break@outer
+                val rel = file.relativeTo(wd).path.replace('\\', '/')
+                if (!searchContent) {
+                    if (rel.contains(q, ignoreCase = true)) {
+                        matches += buildJsonObject {
+                            put("path", rel)
+                            put("sizeBytes", file.length())
+                        }
+                    }
+                } else {
+                    val lines = file.readLines()
+                    lines.forEachIndexed { idx, line ->
+                        if (matches.size >= maxResults) return@forEachIndexed
+                        if (line.contains(q, ignoreCase = true)) {
+                            matches += buildJsonObject {
+                                put("path", rel)
+                                put("line", idx + 1)
+                                put("preview", line.trim().take(200))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        buildJsonObject {
+            put("query", q)
+            put("searchContent", searchContent)
+            put("count", matches.size)
+            put("matches", JsonArray(matches))
+        }.toString()
+    }
+
+    override suspend fun readSmali(workDir: String?, path: String, startLine: Int?, endLine: Int?): String =
+        withContext(Dispatchers.IO) {
+            val wd = resolveWorkDir(workDir)!!
+            val file = resolveSafePath(wd, path)
+            require(file.isFile) { "File not found: $path" }
+            val allLines = file.readLines()
+            val from = (startLine ?: 1).coerceIn(1, maxOf(1, allLines.size))
+            val to = (endLine ?: minOf(allLines.size, from + 399)).coerceIn(from, maxOf(1, allLines.size))
+            val slice = if (allLines.isEmpty()) emptyList() else allLines.subList(from - 1, to)
+
+            buildJsonObject {
+                put("path", file.relativeTo(wd).path.replace('\\', '/'))
+                put("totalLines", allLines.size)
+                put("startLine", from)
+                put("endLine", if (allLines.isEmpty()) 0 else to)
+                put("content", slice.joinToString("\n"))
+            }.toString()
+        }
+
+    override suspend fun writeSmali(
+        workDir: String?,
+        path: String,
+        content: String?,
+        target: String?,
+        replacement: String?
+    ): String = mutationMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val wd = resolveWorkDir(workDir)!!
+            val file = resolveSafePath(wd, path)
+            require(file.isFile) { "File not found: $path" }
+
+            val newText = when {
+                content != null -> content
+                target != null && replacement != null -> {
+                    val existing = file.readText()
+                    require(target in existing) { "Target snippet not found in $path" }
+                    existing.replace(target, replacement)
+                }
+                else -> throw IllegalArgumentException("Provide either 'content' or both 'target' and 'replacement'.")
+            }
+
+            file.writeText(newText)
+            val markedDex = markContainingDexIfAny(wd, file)
+            LogSink.i("MCP", "write_smali ${file.relativeTo(wd).path} markedDex=$markedDex")
+
+            buildJsonObject {
+                put("ok", true)
+                put("path", file.relativeTo(wd).path.replace('\\', '/'))
+                put("bytes", newText.toByteArray(Charsets.UTF_8).size)
+                if (markedDex != null) put("markedDex", markedDex)
+            }.toString()
+        }
+    }
+
+    private fun markContainingDexIfAny(workDir: File, file: File): String? {
+        val rel = file.relativeTo(workDir).path.replace('\\', '/')
+        val parts = rel.split('/')
+        if (parts.size < 3) return null
+        val rootDirName = parts[0]
+        val dexName = parts[1]
+        if (!rootDirName.endsWith("_dex_decomp") || !dexName.startsWith("classes")) return null
+        val rootDir = File(workDir, rootDirName)
+        DexEditedStore.setEditedFlag(rootDir, dexName, 1)
+        return "$rootDirName/$dexName"
+    }
+
+    override suspend fun decompileToJava(workDir: String?, path: String, includeSiblings: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val wd = resolveWorkDir(workDir)!!
+            val file = resolveSafePath(wd, path)
+            require(file.isFile) { "File not found: $path" }
+
+            val inputs = mutableListOf(file.readText())
+            if (includeSiblings && file.parentFile?.isDirectory == true) {
+                val base = file.nameWithoutExtension
+                val siblings = file.parentFile?.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("$base\$") && it.name.endsWith(".smali") }
+                    ?.sortedBy { it.name }
+                    ?.take(20)
+                    ?: emptyList()
+                siblings.forEach { inputs += it.readText() }
+            }
+
+            val dexVersion = inferDexVersion(wd, file)
+            val res = Smali2Java.translate(inputs, dexVersion = dexVersion)
+            buildJsonObject {
+                put("primaryType", res.primaryType)
+                put("classCount", res.classCount)
+                put("java", res.primaryCode)
+            }.toString()
+        }
+
+    private fun inferDexVersion(workDir: File, file: File): Int {
+        val rel = file.relativeTo(workDir).path.replace('\\', '/').split('/')
+        if (rel.size >= 2 && rel[0].endsWith("_dex_decomp")) {
+            val map = DexEditedStore.read(File(workDir, rel[0]))
+            map[rel[1]]?.version?.let { return it }
+        }
+        return 39
+    }
+
+    override suspend fun runActions(
+        workDir: String?,
+        scripts: List<String>,
+        patchMode: String,
+        redivisionLimit: Int?
+    ): String = mutationMutex.withLock {
+        val wd = resolveWorkDir(workDir)!!
+        val roots = findDecompRoots(wd)
+        require(roots.isNotEmpty()) { "Workspace has no *_dex_decomp directories." }
+
+        val mode = runCatching { PatchMode.valueOf(patchMode.uppercase()) }
+            .getOrElse { throw IllegalArgumentException("Invalid patchMode '$patchMode'. Use ORIGINAL, BUILD, or ALL.") }
+
+        val selected = scripts.map { id ->
+            ActionsRegistry.all.firstOrNull { it.script.id == id }
+                ?: throw IllegalArgumentException("Unknown script id '$id'. Valid: ${ActionsRegistry.all.joinToString { it.script.id }}")
+        }
+
+        if (redivisionLimit != null) {
+            require(redivisionLimit in 20000..64000) { "redivisionLimit must be between 20000 and 64000" }
+            DexRedivisionScript.saveRedivisionLimit(wd, redivisionLimit)
+        }
+        Toolbox206Config.update(KaoriosPayloadAssets.OFFLINE_TAG)
+        UpdateKaoriosDexConfig.update(KaoriosPayloadAssets.OFFLINE_TAG)
+
+        val ordered = ActionsRegistry.sortForExecution(selected)
+        val runner = ActionRunner(ctx, wd, roots, patchMode = mode)
+        val results = mutableListOf<ActionRunner.RunResult>()
+        for (entry in ordered) {
+            val res = runner.run(entry.script) { /* logged by ActionRunner */ }
+            results += res
+            if (!res.ok) break
+        }
+
+        buildJsonObject {
+            put("ok", results.all { it.ok })
+            put("workDir", wd.absolutePath)
+            put("patchMode", mode.name)
+            putJsonArray("results") {
+                results.forEach { r ->
+                    add(buildJsonObject {
+                        put("scriptId", r.scriptId)
+                        put("ok", r.ok)
+                        r.error?.let { put("error", it) }
+                        putJsonObject("entries") {
+                            r.entries.forEach { (k, v) -> put(k, v) }
+                        }
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    override suspend fun buildOutput(workDir: String?, kind: String, exportDir: String?): String =
+        mutationMutex.withLock {
+            val wd = resolveWorkDir(workDir)!!
+            val roots = findDecompRoots(wd)
+            val mode = detectWorkMode(roots)
+            val buildKind = runCatching { BuildUseCase.BuildKind.valueOf(kind.uppercase()) }
+                .getOrElse { throw IllegalArgumentException("Invalid build kind '$kind'. Use MODULE or JAR.") }
+
+            val res = BuildUseCase(ctx).invoke(wd, mode, buildKind, exportTreeUri = null)
+
+            val copiedPaths = mutableListOf<String>()
+            if (!exportDir.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    val destDir = File(exportDir)
+                    if (!destDir.exists() && !destDir.mkdirs()) {
+                        error("Cannot create exportDir: $exportDir")
+                    }
+                    res.outputs.forEach { outFile ->
+                        val dest = File(destDir, outFile.name)
+                        outFile.copyTo(dest, overwrite = true)
+                        copiedPaths += dest.absolutePath
+                    }
+                }
+            }
+
+            buildJsonObject {
+                put("ok", true)
+                put("kind", res.kind.name)
+                put("compiledDex", res.compiledDex)
+                res.moduleTag?.let { put("moduleTag", it) }
+                putJsonArray("outputs") {
+                    res.outputs.forEach { f ->
+                        add(buildJsonObject {
+                            put("name", f.name)
+                            put("path", f.absolutePath)
+                            put("sizeBytes", f.length())
+                        })
+                    }
+                }
+                if (copiedPaths.isNotEmpty()) {
+                    putJsonArray("exportedPaths") {
+                        copiedPaths.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    }
+                }
+            }.toString()
+        }
+
+    override suspend fun getLogs(limit: Int, filter: String?): String {
+        val snapshot = LogSink.lines.value
+        val filtered = if (filter.isNullOrBlank()) {
+            snapshot
+        } else {
+            snapshot.filter { it.contains(filter, ignoreCase = true) }
+        }
+        return filtered.takeLast(limit).joinToString("\n")
+    }
+}

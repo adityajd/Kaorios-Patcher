@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Settings
@@ -27,18 +28,27 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kaorios.patcher.R
+import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.domain.model.WorkMode
+import com.kaorios.patcher.mcp.McpServerController
+import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +100,11 @@ fun ModeSelectScreen(
 
             Spacer(Modifier.height(4.dp))
 
+            val ctx = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val prefs by remember { EditorPrefs.flow(ctx) }.collectAsState(initial = EditorPrefs.Snapshot())
+            val mcpState by McpServerController.state.collectAsState()
+
             ModeCard(
                 title = stringResource(R.string.mode_kaorios_title),
                 desc = stringResource(R.string.mode_kaorios_desc),
@@ -104,6 +119,50 @@ fun ModeSelectScreen(
                 tint = MaterialTheme.colorScheme.secondary,
                 onClick = { onPickMode(WorkMode.OTHER_JAR) }
             )
+
+            ElevatedCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenSettings() }
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f),
+                        shape = CircleShape,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.Hub, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                        }
+                    }
+                    Spacer(Modifier.size(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.mcp_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        val endpoint = mcpState.lanUrl ?: mcpState.localUrl
+                        Text(
+                            text = if (mcpState.running) stringResource(R.string.mcp_subtitle_running_fmt, endpoint)
+                            else stringResource(R.string.mcp_subtitle_stopped),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (mcpState.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = mcpState.running,
+                        onCheckedChange = { on ->
+                            scope.launch {
+                                EditorPrefs.update(ctx) { copy(mcpEnabled = on) }
+                                if (on) McpServerController.start(ctx, prefs.mcpPort, prefs.mcpLanAccess, prefs.mcpToken)
+                                else McpServerController.stop(ctx)
+                            }
+                        }
+                    )
+                }
+            }
 
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
