@@ -157,11 +157,12 @@ fun ModeSelectScreen(
                             color = if (mcpState.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    val activeEndpoint = mcpState.lanUrl
-                        ?: if (prefs.mcpLanAccess) {
-                            McpServerController.detectLanIp()?.let { "http://$it:${prefs.mcpPort}/mcp" }
-                        } else null
-                        ?: "http://127.0.0.1:${prefs.mcpPort}/mcp"
+                    val lanEndpoint = if (prefs.mcpLanAccess) {
+                        McpServerController.detectLanIp()?.let { "http://$it:${prefs.mcpPort}/mcp" }
+                    } else {
+                        null
+                    }
+                    val activeEndpoint = mcpState.lanUrl ?: lanEndpoint ?: "http://127.0.0.1:${prefs.mcpPort}/mcp"
                     IconButton(onClick = {
                         clipboard.setText(AnnotatedString(McpSetupHelper.buildCliCommand(activeEndpoint, prefs.mcpToken)))
                         Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_cli_toast), Toast.LENGTH_SHORT).show()
