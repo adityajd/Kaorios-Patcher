@@ -91,4 +91,19 @@ class KaoriosMcpTest {
             server.stop()
         }
     }
+
+    @Test
+    fun mcpSetupHelperFormatsCliAndJsonForLocalAndLan() {
+        val localCli = McpSetupHelper.buildCliCommand("http://127.0.0.1:8765/mcp", "")
+        assertTrue(localCli.contains("adb forward tcp:8765 tcp:8765"))
+        assertTrue(localCli.contains("claude mcp add --transport http kaorios-patcher http://127.0.0.1:8765/mcp"))
+        assertTrue(localCli.contains("codex mcp add kaorios-patcher --url http://127.0.0.1:8765/mcp"))
+
+        val lanCli = McpSetupHelper.buildCliCommand("http://192.168.3.84:8765/mcp", "tok123")
+        assertFalse(lanCli.contains("adb forward"))
+        assertTrue(lanCli.contains("""--header "Authorization: Bearer tok123""""))
+
+        val json = McpSetupHelper.buildJsonConfig("http://192.168.3.84:8765/mcp", "tok123")
+        assertTrue(json.contains("\"Bearer tok123\""))
+    }
 }

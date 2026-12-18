@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.mcp.McpServerController
+import com.kaorios.patcher.mcp.McpSetupHelper
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -234,28 +235,32 @@ fun SettingsScreen(onBack: () -> Unit) {
             }
 
             Spacer(Modifier.size(8.dp))
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    val tokenPart = if (tokenText.isNotBlank()) {
-                        """,\n      "headers": { "Authorization": "Bearer ${tokenText.trim()}" }"""
-                    } else ""
-                    val snippet = """
-                        {
-                          "mcpServers": {
-                            "kaorios-patcher": {
-                              "url": "$endpointUrl"$tokenPart
-                            }
-                          }
-                        }
-                    """.trimIndent()
-                    clipboard.setText(AnnotatedString(snippet))
-                    Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_toast), Toast.LENGTH_SHORT).show()
+            Row(Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val cmd = McpSetupHelper.buildCliCommand(endpointUrl, tokenText)
+                        clipboard.setText(AnnotatedString(cmd))
+                        Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_cli_toast), Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.mcp_copy_cli), maxLines = 1)
                 }
-            ) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.mcp_copy_config))
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val snippet = McpSetupHelper.buildJsonConfig(endpointUrl, tokenText)
+                        clipboard.setText(AnnotatedString(snippet))
+                        Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_toast), Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text(stringResource(R.string.mcp_copy_config), maxLines = 1)
+                }
             }
         }
     }

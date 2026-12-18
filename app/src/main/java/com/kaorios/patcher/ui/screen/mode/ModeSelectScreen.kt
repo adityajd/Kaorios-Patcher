@@ -1,5 +1,6 @@
 package com.kaorios.patcher.ui.screen.mode
 
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Memory
@@ -40,14 +42,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.mcp.McpServerController
+import com.kaorios.patcher.mcp.McpSetupHelper
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -102,6 +107,7 @@ fun ModeSelectScreen(
 
             val ctx = LocalContext.current
             val scope = rememberCoroutineScope()
+            val clipboard = LocalClipboardManager.current
             val prefs by remember { EditorPrefs.flow(ctx) }.collectAsState(initial = EditorPrefs.Snapshot())
             val mcpState by McpServerController.state.collectAsState()
 
@@ -149,6 +155,21 @@ fun ModeSelectScreen(
                             else stringResource(R.string.mcp_subtitle_stopped),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (mcpState.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val activeEndpoint = mcpState.lanUrl
+                        ?: if (prefs.mcpLanAccess) {
+                            McpServerController.detectLanIp()?.let { "http://$it:${prefs.mcpPort}/mcp" }
+                        } else null
+                        ?: "http://127.0.0.1:${prefs.mcpPort}/mcp"
+                    IconButton(onClick = {
+                        clipboard.setText(AnnotatedString(McpSetupHelper.buildCliCommand(activeEndpoint, prefs.mcpToken)))
+                        Toast.makeText(ctx, ctx.getString(R.string.mcp_copied_cli_toast), Toast.LENGTH_SHORT).show()
+                    }) {
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = stringResource(R.string.cd_copy_mcp_setup),
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                     Switch(
