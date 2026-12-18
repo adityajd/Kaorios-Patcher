@@ -234,6 +234,21 @@ object KeystorePatch {
             return content.substring(0, start) + repaired + content.substring(end) to true
         }
 
+        // Gỡ hook CertificateChainIfNeeded của ROM/mod khác (vd: NTHooks) nếu đang nằm giữa aput-object và return-object.
+        val vendorHookPattern = Regex(
+            "(?<prefix>aput-object\\s+[vp]\\d+,\\s*(?<array>[vp]\\d+),\\s*[vp]\\d+" +
+                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*)" +
+                "[ \\t]*invoke-static(?:/range)?\\s*\\{[^}]*\\}\\s*,\\s*" +
+                "L[^\\s;]+;->CertificateChainIfNeeded\\([^)]*\\)\\[Ljava/security/cert/Certificate;" +
+                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                "[ \\t]*move-result-object\\s+\\k<array>\\s*\\n" +
+                "(?<suffix>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                "[ \\t]*return-object\\s+\\k<array>)"
+        )
+        val normalizedBody = vendorHookPattern.replace(methodBody) { match ->
+            match.groups["prefix"]!!.value + match.groups["suffix"]!!.value
+        }
+
         // Method thật (A13–A17) có hai null-return và một return mảng đã nạp.
         // Chèn ở leaf ngay trước return đó; aput-object trong vòng lặp không an toàn.
         val pattern = Regex(
@@ -241,10 +256,10 @@ object KeystorePatch {
                 "(?<gap>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*)" +
                 "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
         )
-        val matches = pattern.findAll(methodBody).toList()
+        val matches = pattern.findAll(normalizedBody).toList()
         require(matches.isNotEmpty()) { "engineGetCertificateChain: leaf-array return not found" }
 
-        val returns = Regex("\\breturn-object\\s+([vp]\\d+)").findAll(methodBody)
+        val returns = Regex("\\breturn-object\\s+([vp]\\d+)").findAll(normalizedBody)
             .map { it.groupValues[1] }.toList()
         if (returns.size == 3 && matches.size == 1) {
             val nullReg = returns[0]
@@ -253,7 +268,7 @@ object KeystorePatch {
                 "engineGetCertificateChain: unsupported null-return layout"
             }
             require(
-                Regex("const/4\\s+$nullReg,\\s*0x0\\b").containsMatchIn(methodBody.substring(0, matches[0].range.first))
+                Regex("const/4\\s+$nullReg,\\s*0x0\\b").containsMatchIn(normalizedBody.substring(0, matches[0].range.first))
             ) { "engineGetCertificateChain: unsupported null-return layout" }
         } else {
             require(returns.size == matches.size) {
@@ -261,7 +276,7 @@ object KeystorePatch {
             }
         }
 
-        var newBody = methodBody
+        var newBody = normalizedBody
         for (match in matches.reversed()) {
             val array = match.groups["array"]!!.value
             require(physical(array) <= 15) {

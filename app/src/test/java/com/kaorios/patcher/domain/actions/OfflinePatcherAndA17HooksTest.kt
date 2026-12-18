@@ -7,6 +7,8 @@ import com.kaorios.patcher.domain.actions.smali.ComputerEnginePatch
 import com.kaorios.patcher.domain.actions.smali.ContentProviderTransportPatch
 import com.kaorios.patcher.domain.actions.smali.KeyStore2Patch
 import com.kaorios.patcher.domain.actions.smali.KeyStoreSecurityLevelPatch
+import com.kaorios.patcher.domain.actions.smali.KeystorePatch
+import com.kaorios.patcher.domain.actions.smali.SmaliOps
 import com.kaorios.patcher.domain.actions.smali.TargetPatcher
 import com.kaorios.patcher.domain.actions.smali.TargetStatus
 import com.kaorios.patcher.domain.usecase.BuildUseCase
@@ -269,5 +271,84 @@ class OfflinePatcherAndA17HooksTest {
         assertTrue(ceRes.content.contains("generatePackageInfo\$kaoriosOrig"))
         assertTrue(ceRes.content.contains("KaoriosHook;->spoofFakeGAppsPackageInfo"))
         assertEquals(false, ComputerEnginePatch.patch(ceRes.content).second)
+    }
+
+    @Test
+    fun keystorePatchersHandleRangeAliasesAndVendorChainHooks() {
+        val generatorSmali = """
+            .class public Landroid/security/keystore2/AndroidKeyStoreKeyPairGeneratorSpi;
+            .super Ljava/security/KeyPairGeneratorSpi;
+
+            .method public whitelist test-api generateKeyPair()Ljava/security/KeyPair;
+                .registers 16
+                invoke-static {p0}, Landroid/security/ntmanager/NTHooks;->initGenerateSoftwareKeyPair(Ljava/lang/Object;)Ljava/security/KeyPair;
+                move-result-object v14
+                if-eqz v14, :cond_7
+                return-object v14
+                :cond_7
+                invoke-static/range {v7 .. v12}, Landroid/example/Helper;->touch(IIIIII)V
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val genRes = TargetPatcher.apply("AndroidKeyStoreKeyPairGeneratorSpi.smali", generatorSmali)
+        assertEquals(genRes.error, TargetStatus.PATCHED, genRes.status)
+        assertTrue(genRes.content.contains("KaoriosHook;->initGenerateSoftwareKeyPair"))
+        assertTrue(genRes.content.contains("invoke-static/range {v7 .. v12}"))
+        KeystorePatch.verifyGenerator(genRes.content)
+        assertEquals(false, KeystorePatch.patchGenerator(genRes.content).second)
+
+        val spiSmali = """
+            .class public Landroid/security/keystore2/AndroidKeyStoreSpi;
+            .super Ljava/security/KeyStoreSpi;
+
+            .method public whitelist test-api engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;
+                .registers 11
+                const/4 v1, 0x0
+                if-nez p1, :cond_4d
+                return-object v1
+                :cond_4d
+                const/4 v5, 0x1
+                new-array v3, v5, [Ljava/security/cert/Certificate;
+                const/4 v2, 0x0
+                const/4 v4, 0x0
+                aput-object v2, v3, v4
+                invoke-static {p0, p1, v3}, Landroid/security/ntmanager/NTHooks;->CertificateChainIfNeeded(Ljava/lang/Object;Ljava/lang/String;[Ljava/security/cert/Certificate;)[Ljava/security/cert/Certificate;
+                move-result-object v3
+                .line 215
+                return-object v3
+                :cond_null
+                return-object v1
+            .end method
+
+            .method public whitelist test-api engineGetCertificate(Ljava/lang/String;)Ljava/security/cert/Certificate;
+                .registers 5
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val spiRes = TargetPatcher.apply("AndroidKeyStoreSpi.smali", spiSmali)
+        assertEquals(spiRes.error, TargetStatus.PATCHED, spiRes.status)
+        assertTrue(spiRes.content.contains("KaoriosHook;->CertificateChainIfNeeded"))
+        assertTrue(!spiRes.content.contains("NTHooks;->CertificateChainIfNeeded"))
+        KeystorePatch.verifySpi(spiRes.content)
+        assertEquals(TargetStatus.ALREADY_PATCHED, TargetPatcher.apply("AndroidKeyStoreSpi.smali", spiRes.content).status)
+    }
+
+    @Test
+    fun canonicalizeParamAliasesHandlesRangeOnAndroidAndJvmRegex() {
+        val sample = """
+            .method public foo()V
+                .registers 5
+                invoke-static/range {v0 .. v2}, Landroid/example/Foo;->bar(III)V
+                invoke-static {p0}, Landroid/example/Foo;->baz(Ljava/lang/Object;)V
+                return-void
+            .end method
+        """.trimIndent()
+        val rewritten = SmaliOps.canonicalizeParamAliases(sample, 5, 1)
+        assertTrue(rewritten.contains("invoke-static/range {v0 .. v2}"))
+        assertTrue(rewritten.contains("invoke-static {p0}"))
     }
 }
