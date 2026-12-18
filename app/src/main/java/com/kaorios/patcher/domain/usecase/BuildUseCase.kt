@@ -34,8 +34,8 @@ import java.util.zip.ZipOutputStream
  */
 class BuildUseCase(private val ctx: Context) {
 
-    private companion object {
-        val MODULE_TEMPLATE_FILES = listOf(
+    internal companion object {
+        private val MODULE_TEMPLATE_FILES = listOf(
             "META-INF/com/google/android/update-binary",
             "META-INF/com/google/android/updater-script",
             "customize.sh",
@@ -44,6 +44,46 @@ class BuildUseCase(private val ctx: Context) {
             "system.prop",
             "system/etc/permissions/com.kousei.kaorios.xml"
         )
+
+        fun writeModuleZip(
+            outZip: File,
+            newJars: List<File>,
+            tag: String,
+            readTemplateAsset: (String) -> ByteArray,
+            readNativeLibAsset: (String) -> ByteArray
+        ) {
+            val now = System.currentTimeMillis()
+            ZipOutputStream(FileOutputStream(outZip)).use { zout ->
+                for (name in MODULE_TEMPLATE_FILES) {
+                    ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now)
+                }
+                for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
+                    ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now)
+                }
+                ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now)
+                for (jar in newJars) {
+                    ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar)
+                }
+            }
+        }
+
+        fun buildModulePropBytes(tag: String): ByteArray {
+            val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
+                ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
+            val parts = version.split('.').mapNotNull { it.toIntOrNull() }
+            val padded = (parts + List(4 - parts.size.coerceAtMost(4)) { 0 }).take(4)
+            val versionCode = if (padded.size == 4) {
+                padded[0] * 1000 + padded[1] * 100 + padded[2] * 10 + padded[3]
+            } else 0
+            return buildString {
+                appendLine("id=kaoriostoolbox")
+                appendLine("name=KaoriosToolbox")
+                appendLine("author=Kousei_VN")
+                appendLine("version=$version")
+                appendLine("versionCode=$versionCode")
+                appendLine("description=Kaorios Toolbox")
+            }.toByteArray(Charsets.UTF_8)
+        }
     }
 
     enum class BuildKind { JAR, MODULE }
@@ -149,48 +189,6 @@ class BuildUseCase(private val ctx: Context) {
             readNativeLibAsset = { relPath -> ctx.assets.open("kaorios-payload/$relPath").use { it.readBytes() } }
         )
         return outZip
-    }
-
-    internal companion object PackageHelper {
-        fun writeModuleZip(
-            outZip: File,
-            newJars: List<File>,
-            tag: String,
-            readTemplateAsset: (String) -> ByteArray,
-            readNativeLibAsset: (String) -> ByteArray
-        ) {
-            val now = System.currentTimeMillis()
-            ZipOutputStream(FileOutputStream(outZip)).use { zout ->
-                for (name in MODULE_TEMPLATE_FILES) {
-                    ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now)
-                }
-                for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
-                    ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now)
-                }
-                ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now)
-                for (jar in newJars) {
-                    ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar)
-                }
-            }
-        }
-
-        fun buildModulePropBytes(tag: String): ByteArray {
-            val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
-                ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
-            val parts = version.split('.').mapNotNull { it.toIntOrNull() }
-            val padded = (parts + List(4 - parts.size.coerceAtMost(4)) { 0 }).take(4)
-            val versionCode = if (padded.size == 4) {
-                padded[0] * 1000 + padded[1] * 100 + padded[2] * 10 + padded[3]
-            } else 0
-            return buildString {
-                appendLine("id=kaoriostoolbox")
-                appendLine("name=KaoriosToolbox")
-                appendLine("author=Kousei_VN")
-                appendLine("version=$version")
-                appendLine("versionCode=$versionCode")
-                appendLine("description=Kaorios Toolbox")
-            }.toByteArray(Charsets.UTF_8)
-        }
     }
 
     private fun moduleProp(tag: String): ByteArray = buildModulePropBytes(tag)
