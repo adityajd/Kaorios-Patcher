@@ -19,7 +19,7 @@ import java.io.File
  */
 object RemoveInvokeCustomScript : ActionScript {
     override val id = "remove_invoke_custom"
-    override val displayName = "Remove invoke-custom"
+    override val displayName = "Remove invoke-custom (A15)"
     override val workingDirName = "remove_invoke_custom"
 
     /** Framework classes chứa các inner class với invoke-custom. */

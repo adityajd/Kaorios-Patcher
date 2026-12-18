@@ -55,9 +55,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -979,8 +976,7 @@ private fun ScriptPickerDialog(
             all.forEach { put(it.script.id, false) }
         }
     }
-    // Mode 1 là mặc định của patcher 2.0.6.2 — chỉ bật thêm Build spoof khi người dùng chọn.
-    var patchMode by remember { mutableStateOf(PatchMode.ORIGINAL) }
+    val patchMode = PatchMode.ALL
     var showMoreOptions by remember { mutableStateOf(false) }
     val coreIds = remember {
         setOf(
@@ -1028,27 +1024,6 @@ private fun ScriptPickerDialog(
         title = { Text(stringResource(R.string.browser_script_picker_title)) },
         text = {
             Column(Modifier.heightIn(min = 200.dp, max = 480.dp)) {
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    PatchMode.entries.forEachIndexed { idx, mode ->
-                        SegmentedButton(
-                            selected = patchMode == mode,
-                            onClick = { patchMode = mode },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = PatchMode.entries.size)
-                        ) {
-                            Text(
-                                stringResource(
-                                    when (mode) {
-                                        PatchMode.ORIGINAL -> R.string.browser_patch_mode_short_original
-                                        PatchMode.BUILD -> R.string.browser_patch_mode_short_build
-                                        PatchMode.ALL -> R.string.browser_patch_mode_short_all
-                                    }
-                                ),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.size(8.dp))
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(primaryVisible, key = { it.script.id }) { entry ->
                         ScriptOptionRow(
