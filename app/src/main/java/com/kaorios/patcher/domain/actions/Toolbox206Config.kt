@@ -7,7 +7,7 @@ package com.kaorios.patcher.domain.actions
  * Script `KaoriosToolbox206Script.afterCommit` đọc giá trị này để download dex asset.
  */
 object Toolbox206Config {
-    const val DEFAULT_TAG = "v2.0.6.2"
+    const val DEFAULT_TAG = KaoriosPayloadAssets.OFFLINE_TAG
 
     @Volatile
     var currentTag: String = DEFAULT_TAG

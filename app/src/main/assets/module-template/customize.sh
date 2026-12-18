@@ -5,6 +5,8 @@ ui_print() {
 }
 
 FRAMEWORK_JAR="$MODPATH/system/framework/framework.jar"
+LIBKAORI_64="$MODPATH/system/lib64/libkaoripif.so"
+LIBKAORI_32="$MODPATH/system/lib/libkaoripif.so"
 
 ui_print " "
 ui_print "KaoriosToolbox Module"
@@ -18,8 +20,7 @@ fi
 
 FILE_SIZE=$(stat -c %s "$FRAMEWORK_JAR" 2>/dev/null)
 
-
-if [ "$FILE_SIZE" -eq 0 ]; then
+if [ -z "$FILE_SIZE" ] || [ "$FILE_SIZE" -eq 0 ]; then
   ui_print "❌ ERROR: framework.jar is a 0 KB template file"
   ui_print " "
   ui_print "➡️  INSTRUCTIONS:"
@@ -33,13 +34,24 @@ if [ "$FILE_SIZE" -eq 0 ]; then
 fi
 
 ui_print "✅ framework.jar is valid."
+
+if [ -d "$MODPATH/system/lib64" ]; then
+  set_perm_recursive "$MODPATH/system/lib64" 0 0 0755 0644
+fi
+if [ -d "$MODPATH/system/lib" ]; then
+  set_perm_recursive "$MODPATH/system/lib" 0 0 0755 0644
+fi
+
+if [ -f "$LIBKAORI_64" ] || [ -f "$LIBKAORI_32" ]; then
+  ui_print "✅ Native PIF libraries installed."
+fi
+
 # Run common tasks for installation and boot-time
 if [ -d "$MODPATH/system" ]; then
-    . $MODPATH/service.sh
+    . "$MODPATH/service.sh"
 fi
 
 # Clean up any leftover files from previous deprecated methods
 rm -f /data/data/com.google.android.gms/cache/pif.prop /data/data/com.google.android.gms/pif.prop \
     /data/data/com.google.android.gms/cache/pif.json /data/data/com.google.android.gms/pif.json
-# rm -rf /data/system/dropbox/*
 rm -rf /data/system/package_cache/*

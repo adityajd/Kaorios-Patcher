@@ -10,7 +10,7 @@ import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.domain.actions.ActionRunner
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.domain.actions.ActionsRegistry
-import com.kaorios.patcher.domain.actions.DexDownloader
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.PatchMode
 import com.kaorios.patcher.domain.actions.Toolbox206Config
 import com.kaorios.patcher.domain.actions.UpdateKaoriosDexConfig
@@ -686,28 +686,21 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         proceedToTagOrExecute(selected, patchMode)
     }
 
-    /** Sau bước limit (nếu có) vẫn phải hỏi tag trước khi chạy. */
+    /** Offline mode: dùng payload nhúng sẵn trong APK, chạy thẳng không hỏi tag GitHub. */
     private fun proceedToTagOrExecute(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) {
         val tagOwner = selected.firstOrNull {
             it.script.id == ActionState.SCRIPT_ID_TOOLBOX_206 ||
                 it.script.id == ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX
         }
         if (tagOwner != null) {
-            val (currentTag, defaultTag) = when (tagOwner.script.id) {
-                ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.currentTag to UpdateKaoriosDexConfig.DEFAULT_TAG
-                else -> Toolbox206Config.currentTag to Toolbox206Config.DEFAULT_TAG
+            val tag = KaoriosPayloadAssets.OFFLINE_TAG
+            when (tagOwner.script.id) {
+                ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.update(tag)
+                else -> Toolbox206Config.update(tag)
             }
-            _tagInput.value = TagInputUi(
-                selected = selected,
-                patchMode = patchMode,
-                scriptId = tagOwner.script.id,
-                scriptName = tagOwner.script.displayName,
-                tag = currentTag.ifBlank { defaultTag },
-                showing = true
-            )
-        } else {
-            executeActions(selected, patchMode)
+            LogSink.detail("Actions", "offline payload tag · $tag for ${tagOwner.script.id}")
         }
+        executeActions(selected, patchMode)
     }
 
     private fun startWarnCountdown(
@@ -785,52 +778,19 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         _tagInput.value = TagInputUi()
     }
 
-    /** Validate tag qua GitHub API. Nếu OK → close dialog + run. Else → show error trong dialog. */
+    /** Offline payload fallback if TagInputDialog is shown explicitly. */
     fun confirmTagAndRun() = viewModelScope.launch {
         val snap = _tagInput.value
         if (!snap.showing || snap.validating) return@launch
-        val tag = snap.tag.trim()
-        if (tag.isEmpty()) {
-            _tagInput.value = snap.copy(
-                error = getApplication<Application>().getString(R.string.browser_tag_dialog_empty)
-            )
-            return@launch
+        val tag = snap.tag.trim().ifEmpty { KaoriosPayloadAssets.OFFLINE_TAG }
+        when (snap.scriptId) {
+            ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.update(tag)
+            else -> Toolbox206Config.update(tag)
         }
-        if (!Toolbox206Config.isSupported(tag)) {
-            _tagInput.value = snap.copy(
-                error = getApplication<Application>().getString(R.string.browser_tag_too_old)
-            )
-            return@launch
-        }
-        _tagInput.value = snap.copy(validating = true, error = null)
-        // Toolbox và UpdateKaoriosDex cùng repo — dùng REPO_* của Toolbox 2.0.6 làm chung.
-        val res = runCatching {
-            withContext(Dispatchers.IO) {
-                DexDownloader.resolveReleaseAsset(
-                    KaoriosToolbox206Script.REPO_OWNER,
-                    KaoriosToolbox206Script.REPO_NAME,
-                    tag,
-                    "dex"
-                )
-            }
-        }
-        res.onSuccess { asset ->
-            LogSink.detail("Actions", "release tag OK · $tag → ${asset.name} (${asset.size}B) for ${snap.scriptId}")
-            when (snap.scriptId) {
-                ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.update(tag)
-                else -> Toolbox206Config.update(tag)
-            }
-            val selected = snap.selected
-            val patchMode = snap.patchMode
-            _tagInput.value = TagInputUi()
-            executeActions(selected, patchMode)
-        }.onFailure { t ->
-            LogSink.w("Actions", "release tag FAIL · $tag (${snap.scriptId}): ${t.message}", t)
-            _tagInput.value = snap.copy(
-                validating = false,
-                error = t.message ?: getApplication<Application>().getString(R.string.browser_tag_validate_failed)
-            )
-        }
+        val selected = snap.selected
+        val patchMode = snap.patchMode
+        _tagInput.value = TagInputUi()
+        executeActions(selected, patchMode)
     }
 
     private fun executeActions(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) = viewModelScope.launch {

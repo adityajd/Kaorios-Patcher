@@ -24,8 +24,8 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Build debug and release APKs
-        run: ./gradlew --no-daemon assembleDebug assembleRelease
+      - name: Run unit tests and build debug and release APKs
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4

@@ -12,6 +12,16 @@ object AppPkgManagerPatch {
     private const val HOOK =
         "Landroid/security/kaorios/KaoriosHook;->hasSystemFeature(Ljava/lang/String;I)Ljava/lang/Boolean;"
     private const val LABEL = ":cond_kaorios_feature_stock"
+    private const val INSTALLER_PKG_SIG = "getInstallerPackageName(Ljava/lang/String;)Ljava/lang/String;"
+    private const val INSTALLER_PKG_HOOK =
+        "Landroid/security/kaorios/KaoriosHook;->" +
+            "maybeSpoofInstallerPackageName(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
+    private const val INSTALL_SOURCE_INFO_SIG =
+        "getInstallSourceInfo(Ljava/lang/String;)Landroid/content/pm/InstallSourceInfo;"
+    private const val INSTALL_SOURCE_INFO_HOOK =
+        "Landroid/security/kaorios/KaoriosHook;->" +
+            "maybeSpoofInstallSourceInfo(Ljava/lang/Object;Ljava/lang/String;Landroid/content/pm/InstallSourceInfo;)" +
+            "Landroid/content/pm/InstallSourceInfo;"
 
     private val METHOD_RE = Regex(
         "(\\.method[^\\n]*?hasSystemFeature\\(Ljava/lang/String;I\\)Z.*?\\.end method)",
@@ -25,8 +35,9 @@ object AppPkgManagerPatch {
 
         if ("KaoriosHook;->hasSystemFeature" in methodBody) {
             try {
-                verify(content)
-                return content to false
+                val (upgraded, extraChanged) = patchInstallerMethods(content)
+                verify(upgraded)
+                return upgraded to extraChanged
             } catch (e: IllegalArgumentException) {
                 require(update) { e.message ?: "ApplicationPackageManager: invalid existing hook" }
             }
@@ -93,7 +104,52 @@ object AppPkgManagerPatch {
         val newMethod = methodBody.substring(0, regMatch.range.first) +
             newDirective + inject +
             methodBody.substring(regMatch.range.last + 1)
-        return content.substring(0, match.range.first) + newMethod + content.substring(match.range.last + 1) to true
+        val updatedContent = content.substring(0, match.range.first) + newMethod + content.substring(match.range.last + 1)
+        val (finalContent, _) = patchInstallerMethods(updatedContent)
+        return finalContent to true
+    }
+
+    private fun patchInstallerMethods(content: String): Pair<String, Boolean> {
+        var text = content
+        var changed = false
+
+        SmaliOps.findMethodSpanBySig(text, INSTALLER_PKG_SIG)?.let { span ->
+            if (INSTALLER_PKG_HOOK !in span.body) {
+                val norm = SmaliOps.normalizeWithPreserved(span.body, listOf("obj", "obj"), 2, listOf(1))
+                val s = norm.scratch
+                val pkgReg = norm.saved.getValue(1)
+                val (patchedBody, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, nl ->
+                    "${indent}move-object/16 v$s, v$pkgReg$nl" +
+                        "${indent}move-object/16 v${s + 1}, $reg$nl" +
+                        "${indent}invoke-static/range {v$s .. v${s + 1}}, $INSTALLER_PKG_HOOK$nl" +
+                        "${indent}move-result-object $reg$nl"
+                }
+                text = text.substring(0, span.start) + patchedBody +
+                    text.substring(span.end - ".end method".length)
+                changed = true
+            }
+        }
+
+        SmaliOps.findMethodSpanBySig(text, INSTALL_SOURCE_INFO_SIG)?.let { span ->
+            if (INSTALL_SOURCE_INFO_HOOK !in span.body) {
+                val norm = SmaliOps.normalizeWithPreserved(span.body, listOf("obj", "obj"), 3, listOf(0, 1))
+                val s = norm.scratch
+                val selfReg = norm.saved.getValue(0)
+                val pkgReg = norm.saved.getValue(1)
+                val (patchedBody, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, nl ->
+                    "${indent}move-object/16 v$s, v$selfReg$nl" +
+                        "${indent}move-object/16 v${s + 1}, v$pkgReg$nl" +
+                        "${indent}move-object/16 v${s + 2}, $reg$nl" +
+                        "${indent}invoke-static/range {v$s .. v${s + 2}}, $INSTALL_SOURCE_INFO_HOOK$nl" +
+                        "${indent}move-result-object $reg$nl"
+                }
+                text = text.substring(0, span.start) + patchedBody +
+                    text.substring(span.end - ".end method".length)
+                changed = true
+            }
+        }
+
+        return text to changed
     }
 
     fun verify(content: String) {
@@ -128,5 +184,17 @@ object AppPkgManagerPatch {
         val prefix = Regex("(?m)^\\s*\\.(?:method|registers|locals|param|line)\\b[^\\n]*$")
             .replace(body.substring(0, sequence.range.first), "")
         require(prefix.isBlank()) { "ApplicationPackageManager: hook is after stock logic" }
+
+        for ((sig, hookDesc, name) in listOf(
+            Triple(INSTALLER_PKG_SIG, INSTALLER_PKG_HOOK, "getInstallerPackageName"),
+            Triple(INSTALL_SOURCE_INFO_SIG, INSTALL_SOURCE_INFO_HOOK, "getInstallSourceInfo")
+        )) {
+            val span = SmaliOps.findMethodSpanBySig(content, sig) ?: continue
+            val retCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(span.body).count()
+            val hookCnt = span.body.split(hookDesc).size - 1
+            require(retCnt > 0 && hookCnt == retCnt) {
+                "ApplicationPackageManager: $name incomplete hook coverage"
+            }
+        }
     }
 }

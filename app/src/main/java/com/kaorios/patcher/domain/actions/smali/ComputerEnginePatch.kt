@@ -17,10 +17,32 @@ package com.kaorios.patcher.domain.actions.smali
 object ComputerEnginePatch {
 
     private const val HOOK = "Landroid/security/kaorios/KaoriosHook;->shouldHideAppListForCaller(ILjava/lang/String;I)Z"
+    private const val PKG_STATES_HOOK =
+        "Landroid/security/kaorios/KaoriosHook;->maybeFilterPackageStateMapForCallingUid(Landroid/util/ArrayMap;)Landroid/util/ArrayMap;"
+    private const val FAKEGAPPS_SIG_SUFFIX =
+        "(Lcom/android/server/pm/pkg/PackageStateInternal;JI)Landroid/content/pm/PackageInfo;"
+    private const val FAKEGAPPS_ORIG_NAME = "generatePackageInfo\$kaoriosOrig"
+    private const val FAKEGAPPS_HOOK =
+        "Landroid/security/kaorios/KaoriosHook;->spoofFakeGAppsPackageInfo(Landroid/content/pm/PackageInfo;J)Landroid/content/pm/PackageInfo;"
+    private const val FAKEGAPPS_ORIG_CALL =
+        "Lcom/android/server/pm/ComputerEngine;->$FAKEGAPPS_ORIG_NAME$FAKEGAPPS_SIG_SUFFIX"
+
     private const val GET_PACKAGE_NAME_CALL =
         "invoke-interface {p1}, Lcom/android/server/pm/pkg/PackageStateInternal;->getPackageName()Ljava/lang/String;"
 
     private const val LABEL = ":cond_kaorios_ps_null"
+
+    private val GET_PACKAGE_STATES_RE = Regex(
+        "(?m)^\\.method[^\\r\\n]*[ \\t]getPackageStates\\(\\)Landroid/util/ArrayMap;[ \\t]*(?:\\r?\\n|$)"
+    )
+    private val FAKEGAPPS_METHOD_RE = Regex(
+        "(?m)^(?<header>\\.method[ \\t]+(?<mods>[^\\r\\n]*?)[ \\t]*generatePackageInfo" +
+            Regex.escape(FAKEGAPPS_SIG_SUFFIX) + "[ \\t]*)(?:\\r?\\n|$)"
+    )
+    private val FAKEGAPPS_ORIG_METHOD_RE = Regex(
+        "(?m)^\\.method[ \\t]+[^\\r\\n]*[ \\t]" +
+            Regex.escape(FAKEGAPPS_ORIG_NAME + FAKEGAPPS_SIG_SUFFIX) + "[ \\t]*(?:\\r?\\n|$)"
+    )
 
     private val METHOD_7_PARAM_RE = Regex(
         "(?m)^\\.method[^\\r\\n]*[ \\t]" +
@@ -321,9 +343,110 @@ object ComputerEnginePatch {
 
     private fun hasInstallerMethods(text: String): Boolean = INSTALLER_METHOD.containsMatchIn(text)
 
+    private fun patchPackageStates(text: String): Pair<String, Boolean> {
+        val matches = GET_PACKAGE_STATES_RE.findAll(text).toList()
+        if (matches.isEmpty()) return text to false
+        require(matches.size == 1) { "ambiguous ComputerEngine.getPackageStates: found ${matches.size}" }
+        val end = METHOD_END_RE.find(text, matches[0].range.last + 1)
+            ?: error("unterminated ComputerEngine.getPackageStates")
+        val fullStart = matches[0].range.first
+        val fullEnd = end.range.last + 1
+        val body = text.substring(fullStart, fullEnd)
+        if (PKG_STATES_HOOK in body) return text to false
+
+        val norm = SmaliOps.normalizeForScratch(body, listOf("obj"), 1)
+        val scratch = norm.scratch
+        val (patchedBody, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, nl ->
+            "${indent}move-object/16 v$scratch, $reg$nl" +
+                "${indent}invoke-static/range {v$scratch .. v$scratch}, $PKG_STATES_HOOK$nl" +
+                "${indent}move-result-object $reg$nl"
+        }
+        return (text.substring(0, fullStart) + patchedBody + text.substring(fullEnd)) to true
+    }
+
+    private fun verifyPackageStates(text: String) {
+        val matches = GET_PACKAGE_STATES_RE.findAll(text).toList()
+        if (matches.isEmpty()) return
+        require(matches.size == 1) { "ambiguous ComputerEngine.getPackageStates: found ${matches.size}" }
+        val end = METHOD_END_RE.find(text, matches[0].range.last + 1)
+            ?: error("unterminated ComputerEngine.getPackageStates")
+        val body = text.substring(matches[0].range.first, end.range.last + 1)
+        val retCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(body).count()
+        val hookCnt = body.split(PKG_STATES_HOOK).size - 1
+        require(retCnt > 0 && hookCnt == retCnt) {
+            "ComputerEngine.getPackageStates: incomplete maybeFilterPackageStateMapForCallingUid hook coverage"
+        }
+    }
+
+    private fun hasFakeGAppsMethod(text: String): Boolean =
+        FAKEGAPPS_METHOD_RE.containsMatchIn(text)
+
+    private fun patchFakeGApps(text: String): Pair<String, Boolean> {
+        val matches = FAKEGAPPS_METHOD_RE.findAll(text).toList()
+        if (matches.isEmpty()) return text to false
+        require(matches.size == 1) { "ambiguous ComputerEngine.generatePackageInfo: found ${matches.size} definitions" }
+        val m = matches[0]
+        val end = METHOD_END_RE.find(text, m.range.last + 1)
+            ?: error("unterminated ComputerEngine.generatePackageInfo")
+        val mods = m.groups["mods"]!!.value.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        require("abstract" !in mods && "native" !in mods && "static" !in mods) {
+            "unsupported ComputerEngine.generatePackageInfo modifiers: $mods"
+        }
+
+        if (FAKEGAPPS_ORIG_METHOD_RE.containsMatchIn(text)) {
+            verifyFakeGApps(text)
+            return text to false
+        }
+
+        val start = m.range.first
+        val fullEnd = end.range.last + 1
+        val newline = if ("\r\n" in text.substring(start, fullEnd)) "\r\n" else "\n"
+        val header = m.groups["header"]!!.value
+        val origHeader = ".method private $FAKEGAPPS_ORIG_NAME$FAKEGAPPS_SIG_SUFFIX$newline"
+        val origMethod = origHeader + text.substring(m.range.last + 1, fullEnd)
+        val wrapper = listOf(
+            header,
+            "    .locals 1",
+            "    invoke-direct/range {p0 .. p4}, $FAKEGAPPS_ORIG_CALL",
+            "    move-result-object v0",
+            "    if-eqz v0, :cond_0",
+            "    invoke-static {v0, p2, p3}, $FAKEGAPPS_HOOK",
+            "    move-result-object v0",
+            "    :cond_0",
+            "    return-object v0",
+            ".end method"
+        ).joinToString(newline) + newline
+
+        val patched = text.substring(0, start) + wrapper + newline + origMethod + text.substring(fullEnd)
+        verifyFakeGApps(patched)
+        return patched to true
+    }
+
+    private fun verifyFakeGApps(text: String) {
+        if (!hasFakeGAppsMethod(text)) return
+        val wMatches = FAKEGAPPS_METHOD_RE.findAll(text).toList()
+        require(wMatches.size == 1) { "target ComputerEngine.generatePackageInfo not found" }
+        val wEnd = METHOD_END_RE.find(text, wMatches[0].range.last + 1)
+            ?: error("unterminated ComputerEngine.generatePackageInfo")
+        val wrapperBody = text.substring(wMatches[0].range.first, wEnd.range.last + 1)
+        require(FAKEGAPPS_ORIG_CALL in wrapperBody && FAKEGAPPS_HOOK in wrapperBody) {
+            "FakeGApps wrapper missing expected orig/hook call"
+        }
+        require(".locals 1" in wrapperBody || ".registers 6" in wrapperBody) {
+            "FakeGApps wrapper missing .locals 1 or .registers 6"
+        }
+        val origMatches = FAKEGAPPS_ORIG_METHOD_RE.findAll(text).toList()
+        require(origMatches.size == 1) { "target ComputerEngine.$FAKEGAPPS_ORIG_NAME not found" }
+        val origEnd = METHOD_END_RE.find(text, origMatches[0].range.last + 1)
+            ?: error("unterminated ComputerEngine.$FAKEGAPPS_ORIG_NAME")
+        check(origEnd.range.last >= origMatches[0].range.first)
+    }
+
     fun verify(text: String) {
         verifyVisibility(text)
+        verifyPackageStates(text)
         if (hasInstallerMethods(text)) InstallerSourcePatch.verify(text)
+        if (hasFakeGAppsMethod(text)) verifyFakeGApps(text)
     }
 
     /** Chỉ `shouldFilterApplication` (hide app). */
@@ -336,10 +459,18 @@ object ComputerEnginePatch {
 
     fun patch(text: String): Pair<String, Boolean> {
         var (patched, changed) = patchVisibility(text)
-        if (hasInstallerMethods(text)) {
+        val (pkgPatched, pkgChanged) = patchPackageStates(patched)
+        patched = pkgPatched
+        changed = changed || pkgChanged
+        if (hasInstallerMethods(patched)) {
             val (installerPatched, installerChanged) = InstallerSourcePatch.patch(patched)
             patched = installerPatched
             changed = changed || installerChanged
+        }
+        if (hasFakeGAppsMethod(patched)) {
+            val (fgPatched, fgChanged) = patchFakeGApps(patched)
+            patched = fgPatched
+            changed = changed || fgChanged
         }
         verify(patched)
         return patched to changed

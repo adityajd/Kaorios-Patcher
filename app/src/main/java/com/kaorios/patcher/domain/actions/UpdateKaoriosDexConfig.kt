@@ -9,7 +9,7 @@ package com.kaorios.patcher.domain.actions
  * Cùng repo với KaoriosToolbox — chỉ khác tag release.
  */
 object UpdateKaoriosDexConfig {
-    const val DEFAULT_TAG = "v2.0.6.2"
+    const val DEFAULT_TAG = KaoriosPayloadAssets.OFFLINE_TAG
 
     @Volatile
     var currentTag: String = DEFAULT_TAG

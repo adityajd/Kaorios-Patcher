@@ -16,8 +16,8 @@ android {
         applicationId = "com.kaorios.patcher"
         minSdk = 32
         targetSdk = 36
-        versionCode = 2062
-        versionName = "2.0.6.2"
+        versionCode = 2063
+        versionName = "2.0.6.3-offline"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

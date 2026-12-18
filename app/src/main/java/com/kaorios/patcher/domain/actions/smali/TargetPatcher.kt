@@ -34,7 +34,12 @@ object TargetPatcher {
         "AndroidKeyStoreSpi.smali" to "Landroid/security/keystore2/AndroidKeyStoreSpi;",
         "Instrumentation.smali" to "Landroid/app/Instrumentation;",
         "ApplicationPackageManager.smali" to "Landroid/app/ApplicationPackageManager;",
-        "Settings\$NameValueCache.smali" to "Landroid/provider/Settings\$NameValueCache;"
+        "Settings\$NameValueCache.smali" to "Landroid/provider/Settings\$NameValueCache;",
+        "KeyStoreSecurityLevel.smali" to "Landroid/security/KeyStoreSecurityLevel;",
+        "KeyStore2.smali" to "Landroid/security/KeyStore2;",
+        "ContentProvider\$Transport.smali" to "Landroid/content/ContentProvider\$Transport;",
+        "AppsFilterBase.smali" to "Lcom/android/server/pm/AppsFilterBase;",
+        "AccessibilityManagerService.smali" to "Lcom/android/server/accessibility/AccessibilityManagerService;"
     )
 
     /**
@@ -79,6 +84,11 @@ object TargetPatcher {
                 "Instrumentation.smali" -> InstrumentationPatch.patch(content, update)
                 "ApplicationPackageManager.smali" -> AppPkgManagerPatch.patch(content, update)
                 "Settings\$NameValueCache.smali" -> NameValueCachePatch.patch(content, update)
+                "KeyStoreSecurityLevel.smali" -> KeyStoreSecurityLevelPatch.patch(content, update)
+                "KeyStore2.smali" -> KeyStore2Patch.patch(content, update)
+                "ContentProvider\$Transport.smali" -> ContentProviderTransportPatch.patch(content, update)
+                "AppsFilterBase.smali" -> AppsFilterBasePatch.patch(content)
+                "AccessibilityManagerService.smali" -> AccessibilityManagerServicePatch.patch(content)
                 else -> error("unreachable target $filename")
             }
 
@@ -102,6 +112,11 @@ object TargetPatcher {
             "Instrumentation.smali" -> InstrumentationPatch.verify(content)
             "ApplicationPackageManager.smali" -> AppPkgManagerPatch.verify(content)
             "Settings\$NameValueCache.smali" -> NameValueCachePatch.verify(content)
+            "KeyStoreSecurityLevel.smali" -> KeyStoreSecurityLevelPatch.verify(content)
+            "KeyStore2.smali" -> KeyStore2Patch.verify(content)
+            "ContentProvider\$Transport.smali" -> ContentProviderTransportPatch.verify(content)
+            "AppsFilterBase.smali" -> AppsFilterBasePatch.verify(content)
+            "AccessibilityManagerService.smali" -> AccessibilityManagerServicePatch.verify(content)
             else -> error("$filename is not a hook target")
         }
     }

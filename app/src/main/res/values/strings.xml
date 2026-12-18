@@ -126,7 +126,7 @@
     <string name="browser_script_warn_title">⚠ Warning</string>
     <string name="browser_script_warn_continue_countdown_fmt">Continue (%1$ds)</string>
     <string name="browser_script_warn_continue">Continue</string>
-    <string name="browser_script_warn_update_kaorios_dex">This feature only works with framework already patched with KaoriosToolbox 2.0.6 or newer. All existing kaorios/kousei folders will be removed and replaced with the version you choose.</string>
+    <string name="browser_script_warn_update_kaorios_dex">This feature only works with framework already patched with KaoriosToolbox 2.0.6 or newer. All existing kaorios/kousei folders will be removed and replaced with the bundled offline DEX.</string>
     <string name="browser_script_warn_disable_secure_flag">This feature requires framework and services already patched with KaoriosToolbox dex 2.0.6 or newer. The hook calls KaoriosHook.isSecureFlag() which is only available after that patch.</string>
 
     <string name="progress_starting">Starting…</string>

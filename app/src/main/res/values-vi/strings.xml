@@ -121,7 +121,7 @@
     <string name="browser_script_warn_title">⚠ Cảnh báo</string>
     <string name="browser_script_warn_continue_countdown_fmt">Tiếp tục (%1$ds)</string>
     <string name="browser_script_warn_continue">Tiếp tục</string>
-    <string name="browser_script_warn_update_kaorios_dex">Tính năng này CHỈ hoạt động khi framework đã được vá KaoriosToolbox 2.0.6 trở lên. Tất cả thư mục kaorios/kousei hiện có sẽ bị xóa và thay bằng phiên bản bạn chọn.</string>
+    <string name="browser_script_warn_update_kaorios_dex">Tính năng này CHỈ hoạt động khi framework đã được vá KaoriosToolbox 2.0.6 trở lên. Tất cả thư mục kaorios/kousei hiện có sẽ bị xóa và thay bằng bộ DEX offline tích hợp sẵn.</string>
     <string name="browser_script_warn_disable_secure_flag">Tính năng buộc file framework và services đã được vá dex KaoriosToolbox 2.0.6 trở lên. Hook gọi KaoriosHook.isSecureFlag() chỉ có sau khi đã vá bản đó.</string>
 
     <string name="progress_starting">Bắt đầu…</string>

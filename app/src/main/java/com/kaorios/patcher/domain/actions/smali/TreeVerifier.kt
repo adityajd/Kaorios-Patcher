@@ -22,6 +22,13 @@ object TreeVerifier {
         "android/security/keystore2/AndroidKeyStoreKeyPairGeneratorSpi.smali" to "patch_keystore_generator"
     )
 
+    /** Optional wukong-ported framework callers verified whenever present in the tree. */
+    val OPTIONAL_FRAMEWORK_HOOKS: Map<String, String> = linkedMapOf(
+        "android/security/KeyStoreSecurityLevel.smali" to "patch_keystore_security_level",
+        "android/security/KeyStore2.smali" to "patch_keystore2",
+        "android/content/ContentProvider\$Transport.smali" to "patch_content_provider_transport"
+    )
+
     /** 8 class Binder mà framework DEX phải chứa. */
     private val ADVANCED_POLICY_CLASSES = listOf(
         "android/security/kaorios/settings/IAdvancedPolicyService.smali",
@@ -69,6 +76,19 @@ object TreeVerifier {
             path
         }
 
+        for (relative in OPTIONAL_FRAMEWORK_HOOKS.keys) {
+            val found = matches(smaliRoot, relative)
+            if (found.isEmpty()) continue
+            require(found.size == 1) { "expected at most one $relative below $smaliRoot; found ${found.size}" }
+            val path = found[0]
+            val expected = "L" + relative.removeSuffix(".smali") + ";"
+            val declarations = CLASS_DECLARATION.findAll(path.readText(Charsets.UTF_8))
+                .map { it.groupValues[1] }
+                .toList()
+            require(declarations == listOf(expected)) { "$path: expected class descriptor $expected" }
+            TargetPatcher.verify(path.name, path.readText(Charsets.UTF_8))
+        }
+
         val callee = if (requireCallee) verifyKaoriosHook(smaliRoot) else null
         val advanced = if (requireAdvancedPolicy) verifyAdvancedPolicyClasses(smaliRoot) else emptyList()
         return Triple(callers.first(), callee, advanced)
@@ -78,6 +98,16 @@ object TreeVerifier {
         require(smaliRoot.isDirectory) { "$smaliRoot is not a directory" }
         val computerEngine = exactlyOne(smaliRoot, "com/android/server/pm/ComputerEngine.smali")
         ComputerEnginePatch.verify(computerEngine.readText(Charsets.UTF_8))
+        val appsFilter = matches(smaliRoot, "com/android/server/pm/AppsFilterBase.smali")
+        if (appsFilter.isNotEmpty()) {
+            require(appsFilter.size == 1) { "expected at most one AppsFilterBase.smali; found ${appsFilter.size}" }
+            AppsFilterBasePatch.verify(appsFilter[0].readText(Charsets.UTF_8))
+        }
+        val a11y = matches(smaliRoot, "com/android/server/accessibility/AccessibilityManagerService.smali")
+        if (a11y.isNotEmpty()) {
+            require(a11y.size == 1) { "expected at most one AccessibilityManagerService.smali; found ${a11y.size}" }
+            AccessibilityManagerServicePatch.verify(a11y[0].readText(Charsets.UTF_8))
+        }
         return computerEngine
     }
 

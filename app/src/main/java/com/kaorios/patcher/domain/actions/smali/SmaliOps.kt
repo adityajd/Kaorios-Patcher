@@ -159,4 +159,200 @@ object SmaliOps {
         "rsub-int", "add-int/lit16", "and-int/lit16", "or-int/lit16", "xor-int/lit16",
         "new-array", "instance-of", "if-eq", "if-ne", "if-lt", "if-ge", "if-gt", "if-le"
     )
+
+    data class MethodSpanBySig(
+        val start: Int,
+        val end: Int, // exclusive of ".end method" end (matches Python: start .. end+len('.end method'))
+        val body: String // content[start .. endOfBodyBeforeEndMethod]
+    )
+
+    data class NormalizedMethod(
+        val body: String,
+        val base: Int,
+        val scratch: Int,
+        val injectAt: Int,
+        val saved: Map<Int, Int>
+    )
+
+    fun findMethodSpanBySig(content: String, methodSig: String): MethodSpanBySig? {
+        val anchor = Regex(
+            "(?m)^(\\.method[^\\r\\n]*?\\s+" + Regex.escape(methodSig) + "[ \\t\\r]*)$"
+        ).find(content) ?: return null
+        val endIdx = content.indexOf(".end method", anchor.range.first)
+        require(endIdx != -1) { "unterminated method: $methodSig" }
+        return MethodSpanBySig(
+            start = anchor.range.first,
+            end = endIdx + ".end method".length,
+            body = content.substring(anchor.range.first, endIdx)
+        )
+    }
+
+    fun scratchEntryOffset(methodBody: String, directiveEnd: Int): Int {
+        var offset = directiveEnd
+        var annotationDepth = 0
+        var position = directiveEnd
+        while (position < methodBody.length) {
+            val newlineAt = methodBody.indexOf('\n', position)
+            val lineEnd = if (newlineAt < 0) methodBody.length else newlineAt + 1
+            val stripped = methodBody.substring(position, lineEnd).trim()
+            when {
+                stripped.startsWith(".annotation ") || stripped.startsWith(".subannotation ") ->
+                    annotationDepth++
+                stripped.startsWith(".end annotation") || stripped.startsWith(".end subannotation") ->
+                    annotationDepth--
+                annotationDepth == 0 && stripped.isNotEmpty() &&
+                    !stripped.startsWith("#") && !stripped.startsWith(".param ") &&
+                    !stripped.startsWith(".end param") && !stripped.startsWith(".line ") &&
+                    !stripped.startsWith(".local ") && !stripped.startsWith(".end local") &&
+                    !stripped.startsWith(".restart local") && !stripped.startsWith(".prologue") &&
+                    !stripped.startsWith(".epilogue") -> {
+                    require(!stripped.startsWith(".")) { "unsupported method metadata: $stripped" }
+                    return offset
+                }
+            }
+            offset = lineEnd
+            position = lineEnd
+        }
+        error("method stock instructions not found")
+    }
+
+    fun parseMethodParamTypes(methodHeader: String): Pair<List<String>, Int?> {
+        val sigPrefix = methodHeader.substringBefore('(')
+        val paramsDesc = methodHeader.substringAfter('(', "").substringBefore(')')
+        val modifiers = sigPrefix.split(Regex("\\s+")).toSet()
+        val types = if ("static" in modifiers) mutableListOf<String>() else mutableListOf("obj")
+        var firstIntSlot: Int? = null
+        var i = 0
+        while (i < paramsDesc.length) {
+            when (val ch = paramsDesc[i]) {
+                'J', 'D' -> {
+                    types.add("wide")
+                    types.add("wide_hi")
+                    i++
+                }
+                'L' -> {
+                    val end = paramsDesc.indexOf(';', i)
+                    require(end != -1) { "malformed descriptor in method header: $methodHeader" }
+                    types.add("obj")
+                    i = end + 1
+                }
+                '[' -> {
+                    i++
+                    while (i < paramsDesc.length && paramsDesc[i] == '[') i++
+                    if (i < paramsDesc.length && paramsDesc[i] == 'L') {
+                        val end = paramsDesc.indexOf(';', i)
+                        require(end != -1) { "malformed array descriptor in method header: $methodHeader" }
+                        i = end + 1
+                    } else if (i < paramsDesc.length) {
+                        i++
+                    }
+                    types.add("obj")
+                }
+                else -> {
+                    if (ch == 'I' && firstIntSlot == null) firstIntSlot = types.size
+                    types.add("int")
+                    i++
+                }
+            }
+        }
+        return types to firstIntSlot
+    }
+
+    fun normalizeWithPreserved(
+        body: String,
+        paramTypes: List<String>,
+        extraLocals: Int,
+        preserveSlots: List<Int> = emptyList()
+    ): NormalizedMethod {
+        val width = paramTypes.size
+        val directiveRe = Regex("(?m)^(?<indent>[ \\t]*)\\.(locals|registers)[ \\t]+(?<num>\\d+)(?<tail>[ \\t]*(?:\\r?\\n|$))")
+        val directive = directiveRe.find(body)
+            ?: error("unsupported method: missing .locals/.registers directive")
+        val count = directive.groups["num"]!!.value.toInt()
+        val isLocals = directive.groupValues[2] == "locals"
+        val base = if (isLocals) count else count - width
+        val scratch = base + width
+        val saveBase = scratch + extraLocals
+        val totalLocals = saveBase + preserveSlots.size
+        require(base >= 0 && totalLocals <= 255) { "unsupported method: register limit exceeded" }
+        require(!(extraLocals > 0 && base < 2 && totalLocals + 2 > 255)) {
+            "unsupported method: register limit exceeded"
+        }
+
+        val nl = if ("\r\n" in body) "\r\n" else "\n"
+        val lines = body.trimEnd('\r', '\n').split(Regex("\\r?\\n")).toMutableList()
+        for (idx in lines.indices) {
+            val line = lines[idx]
+            val trimmed = line.trim()
+            if (trimmed.startsWith(".param ") || trimmed.startsWith(".end param")) continue
+            val commentAt = line.indexOf('#')
+            val inst = if (commentAt < 0) line else line.substring(0, commentAt)
+            val suffix = if (commentAt < 0) "" else line.substring(commentAt)
+            val rewritten = replaceInCode(inst) { code ->
+                Regex("(?<![\\w/$;>:])p(\\d+)(?![\\w/$;])").replace(code) { m ->
+                    "v${base + m.groupValues[1].toInt()}"
+                }
+            }
+            lines[idx] = rewritten + suffix
+        }
+        val normalizedBody = lines.joinToString(nl) + (if (body.endsWith("\n") || body.endsWith("\r")) nl else "")
+        val d2 = directiveRe.find(normalizedBody) ?: error("missing register directive")
+        val indent = d2.groups["indent"]!!.value.ifEmpty { "    " }
+        val updatedDirective = "$indent.locals $totalLocals$nl"
+        val withDirective = normalizedBody.substring(0, d2.range.first) + updatedDirective +
+            normalizedBody.substring(d2.range.last + 1)
+
+        val prologueLines = mutableListOf<String>()
+        paramTypes.forEachIndexed { idx, ptype ->
+            if (ptype == "wide_hi") return@forEachIndexed
+            val op = when (ptype) {
+                "obj" -> "move-object/16"
+                "wide" -> "move-wide/16"
+                else -> "move/16"
+            }
+            prologueLines += "    $op v${base + idx}, p$idx"
+        }
+        val saved = linkedMapOf<Int, Int>()
+        preserveSlots.forEachIndexed { k, slot ->
+            val ptype = paramTypes[slot]
+            val op = when (ptype) {
+                "obj" -> "move-object/16"
+                "wide" -> "move-wide/16"
+                else -> "move/16"
+            }
+            val reg = saveBase + k
+            saved[slot] = reg
+            prologueLines += "    $op v$reg, p$slot"
+        }
+        val marker = ".locals $totalLocals"
+        val markerPos = withDirective.indexOf(marker) + marker.length
+        val entry = scratchEntryOffset(withDirective, markerPos)
+        val prologue = prologueLines.joinToString(nl) + nl
+        val resultBody = withDirective.substring(0, entry) + prologue + withDirective.substring(entry)
+        return NormalizedMethod(resultBody, base, scratch, entry + prologue.length, saved)
+    }
+
+    fun normalizeForScratch(
+        body: String,
+        paramTypes: List<String>,
+        extraLocals: Int
+    ): NormalizedMethod = normalizeWithPreserved(body, paramTypes, extraLocals)
+
+    fun injectBeforeObjectReturns(
+        body: String,
+        buildHook: (reg: String, indent: String, nl: String) -> String
+    ): Pair<String, Int> {
+        val pattern = Regex(
+            "(?m)^(?<indent>[ \\t]*)return-object[ \\t]+(?<reg>[vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
+        )
+        val matches = pattern.findAll(body).toList()
+        require(matches.isNotEmpty()) { "return-object not found for post-hook injection" }
+        var newBody = body
+        val nl = if ("\r\n" in body) "\r\n" else "\n"
+        for (m in matches.reversed()) {
+            val hook = buildHook(m.groups["reg"]!!.value, m.groups["indent"]!!.value, nl)
+            newBody = newBody.substring(0, m.range.first) + hook + newBody.substring(m.range.first)
+        }
+        return newBody to matches.size
+    }
 }

@@ -4,7 +4,7 @@ import android.content.Context
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ActionState
-import com.kaorios.patcher.domain.actions.DexDownloader
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.PatchMode
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.SmaliEngine
@@ -17,22 +17,15 @@ import com.kaorios.patcher.domain.usecase.ImportDexUseCase
 import java.io.File
 
 /**
- * KaoriosToolbox 2.0.6.2 — chèn các hook gọi sang `Landroid/security/kaorios/KaoriosHook;`.
- *
- * Sau khi commit thành công, `afterCommit` sẽ download file dex KaoriosToolbox 2.0.6.2 từ GitHub
- * release và import vào framework_dex_decomp như 1 classesN mới.
- *
- * Để thay đổi version: cập nhật 3 hằng số dưới — tag + asset name phải khớp với release bạn upload.
- * URL format: https://github.com/<OWNER>/<REPO>/releases/download/<TAG>/<ASSET>
+ * KaoriosToolbox 2.0.6+ (Offline) — chèn đầy đủ các hook Android 13–17 gọi sang
+ * `Landroid/security/kaorios/KaoriosHook;` và import `classes.dex` tích hợp sẵn trong APK
+ * (không cần tải qua GitHub / Internet).
  */
 object KaoriosToolbox206Script : ActionScript {
     override val id = "kaoriostoolbox_206"
-    override val displayName = "KaoriosToolbox 2.0.6+"
+    override val displayName = "KaoriosToolbox 2.0.6+ (Offline)"
     override val workingDirName = "kaoriostoolbox_206"
 
-    // === Cấu hình GitHub release ===
-    // Mỗi release chỉ upload 1 file .dex + 1 file .zip (tên tùy ý) — app dò theo extension.
-    // Tag dùng runtime từ Toolbox206Config (user xác thực trước khi chạy), default "v2.0.6.2".
     const val REPO_OWNER = "hzzmonetvn"
     const val REPO_NAME = "Kaorios-Toolbox"
 
@@ -40,9 +33,14 @@ object KaoriosToolbox206Script : ActionScript {
         hookOp("framework/ActivityThread", "ActivityThread.smali"),
         hookOp("services/ComputerEngine", "ComputerEngine.smali"),
         hookOp("services/SystemServer", "SystemServer.smali"),
+        hookOp("services/AppsFilterBase", "AppsFilterBase.smali"),
+        hookOp("services/AccessibilityManagerService", "AccessibilityManagerService.smali"),
         hookOp("framework/Instrumentation", "Instrumentation.smali"),
         hookOp("framework/ApplicationPackageManager", "ApplicationPackageManager.smali"),
         hookOp("framework/Settings\$NameValueCache", "Settings\$NameValueCache.smali"),
+        hookOp("framework/KeyStoreSecurityLevel", "KeyStoreSecurityLevel.smali"),
+        hookOp("framework/KeyStore2", "KeyStore2.smali"),
+        hookOp("framework/ContentProvider\$Transport", "ContentProvider\$Transport.smali"),
         hookOp("framework/AndroidKeyStoreSpi", "AndroidKeyStoreSpi.smali"),
         hookOp("framework/AndroidKeyStoreKeyPairGeneratorSpi", "AndroidKeyStoreKeyPairGeneratorSpi.smali")
     )
@@ -87,47 +85,22 @@ object KaoriosToolbox206Script : ActionScript {
             LogSink.w("Actions", "Toolbox dex: không có framework root — bỏ qua import")
             return
         }
-        val tag = Toolbox206Config.currentTag
-        val cacheKey = "kaoriostoolbox_${tag.replace('/', '_')}"
-        progress("Tải dex Toolbox $tag từ GitHub…")
-        LogSink.detail("Actions", "Toolbox dex · $REPO_OWNER/$REPO_NAME @$tag")
+        val tag = Toolbox206Config.currentTag.ifBlank { KaoriosPayloadAssets.OFFLINE_TAG }
+        progress("Trích xuất payload dex offline ($tag)…")
+        LogSink.detail("Actions", "Toolbox offline dex · $tag")
 
-        val dexFile = try {
-            DexDownloader.downloadReleaseDex(
-                ctx = ctx,
-                repoOwner = REPO_OWNER,
-                repoName = REPO_NAME,
-                tag = tag,
-                cacheKey = cacheKey
-            ) { bytes, total ->
-                val pct = if (total > 0) "${(bytes * 100 / total)}%" else "${bytes / 1024}KB"
-                progress("Tải Toolbox dex: $pct")
-            }
-        } catch (t: Throwable) {
-            LogSink.e("Actions", "Toolbox dex download FAIL: ${t.message}", t)
-            throw IllegalStateException(
-                "Không tải được dex Toolbox từ release '$tag' của $REPO_OWNER/$REPO_NAME. " +
-                    "Nguyên nhân: ${t.message}",
-                t
-            )
-        }
+        val dexFile = KaoriosPayloadAssets.extractPayloadDex(ctx, File(workDir, ".payload_cache"))
 
         progress("Import Toolbox dex vào ${frameworkRoot.name}…")
         val imported = ImportDexUseCase(ctx).invoke(frameworkRoot, dexFile, ownsFile = false)
         LogSink.detail("Actions", "Toolbox dex import OK → $imported")
 
-        // Port của `_verify_payload_calls` + `run_directory_verifiers`: chạy SAU khi import
-        // vì payload dex chỉ có mặt ở bước này. Lỗi ở đây không rollback (file gốc đã commit),
-        // chỉ ném ngược để ActionRunner đánh dấu script FAIL.
         val payloadRoot = File(frameworkRoot, imported)
         val (staged, stagedNames) = stageCallers(roots)
         try {
             PayloadAbiVerifier.verifyCalls(staged, payloadRoot)
             LogSink.detail("Actions", "payload ABI PASS · ${staged.walkTopDown().count { it.isFile }} caller(s)")
 
-            // Cổng giống `run_directory_verifiers`: chỉ chạy verifier khi file mục tiêu
-            // có mặt trong tập đã stage. Không dò theo đường dẫn phẳng — file được stage
-            // dưới `<classesN>/<internal path>` nên đường dẫn phẳng luôn sai.
             if ("ActivityThread.smali" in stagedNames) {
                 TreeVerifier.verifyActivityThread(staged)
                 LogSink.detail("Actions", "framework verifier PASS (ActivityThread)")
@@ -144,9 +117,8 @@ object KaoriosToolbox206Script : ActionScript {
             staged.deleteRecursively()
         }
 
-        // Lưu tag vào ActionState — Build module sẽ dùng để chọn đúng module zip.
         ActionState.setScriptTag(workDir, ActionState.SCRIPT_ID_TOOLBOX_206, tag)
-        progress("Import Toolbox dex xong → $imported (tag $tag đã ghi nhận)")
+        progress("Import Toolbox dex offline xong → $imported ($tag)")
     }
 
     /**

@@ -10,6 +10,7 @@ import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.R
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.Toolbox206Config
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.util.FileIo
@@ -107,7 +108,7 @@ class BuildUseCase(private val ctx: Context) {
             moduleTag = null
         } else {
             progress(ctx.getString(R.string.build_progress_resolve_module_tag))
-            val tag = ActionState.preferredModuleTag(workDir) ?: Toolbox206Config.DEFAULT_TAG
+            val tag = ActionState.preferredModuleTag(workDir) ?: KaoriosPayloadAssets.OFFLINE_TAG
             LogSink.detail("Build", "module zip version: $tag")
 
             progress(ctx.getString(R.string.build_progress_write_module_zip))
@@ -133,42 +134,66 @@ class BuildUseCase(private val ctx: Context) {
     }
 
     /**
-     * Đóng module Magisk từ template nhúng trong `assets/module-template`; `module.prop`
-     * mang version của tag, `system/framework/<name>.jar` là các jar vừa build.
+     * Đóng module Magisk/KernelSU offline từ `assets/module-template` + native `.so` nhúng trong
+     * `assets/kaorios-payload/system/...`; `module.prop` mang version payload, `system/framework/<name>.jar`
+     * là các jar vừa build.
      */
     private fun buildModuleZip(outputsDir: File, newJars: List<File>, tag: String): File {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outZip = File(outputsDir, "kaoriostoolbox_${tag.replace('/', '_')}_$ts.zip")
-        ZipOutputStream(FileOutputStream(outZip)).use { zout ->
-            for (name in MODULE_TEMPLATE_FILES) {
-                val bytes = ctx.assets.open("module-template/$name").use { it.readBytes() }
-                ZipStored.putStoredBytes(zout, name, bytes, System.currentTimeMillis())
-            }
-            ZipStored.putStoredBytes(zout, "module.prop", moduleProp(tag), System.currentTimeMillis())
-            for (jar in newJars) {
-                ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar)
-            }
-        }
+        writeModuleZip(
+            outZip = outZip,
+            newJars = newJars,
+            tag = tag,
+            readTemplateAsset = { name -> ctx.assets.open("module-template/$name").use { it.readBytes() } },
+            readNativeLibAsset = { relPath -> ctx.assets.open("kaorios-payload/$relPath").use { it.readBytes() } }
+        )
         return outZip
     }
 
-    private fun moduleProp(tag: String): ByteArray {
-        val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
-            ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
-        val parts = version.split('.').mapNotNull { it.toIntOrNull() }
-        val padded = (parts + List(4 - parts.size.coerceAtMost(4)) { 0 }).take(4)
-        val versionCode = if (padded.size == 4) {
-            padded[0] * 1000 + padded[1] * 100 + padded[2] * 10 + padded[3]
-        } else 0
-        return buildString {
-            appendLine("id=kaoriostoolbox")
-            appendLine("name=KaoriosToolbox")
-            appendLine("author=Kousei_VN")
-            appendLine("version=$version")
-            appendLine("versionCode=$versionCode")
-            appendLine("description=Kaorios Toolbox")
-        }.toByteArray(Charsets.UTF_8)
+    internal companion object PackageHelper {
+        fun writeModuleZip(
+            outZip: File,
+            newJars: List<File>,
+            tag: String,
+            readTemplateAsset: (String) -> ByteArray,
+            readNativeLibAsset: (String) -> ByteArray
+        ) {
+            val now = System.currentTimeMillis()
+            ZipOutputStream(FileOutputStream(outZip)).use { zout ->
+                for (name in MODULE_TEMPLATE_FILES) {
+                    ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now)
+                }
+                for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
+                    ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now)
+                }
+                ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now)
+                for (jar in newJars) {
+                    ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar)
+                }
+            }
+        }
+
+        fun buildModulePropBytes(tag: String): ByteArray {
+            val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
+                ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
+            val parts = version.split('.').mapNotNull { it.toIntOrNull() }
+            val padded = (parts + List(4 - parts.size.coerceAtMost(4)) { 0 }).take(4)
+            val versionCode = if (padded.size == 4) {
+                padded[0] * 1000 + padded[1] * 100 + padded[2] * 10 + padded[3]
+            } else 0
+            return buildString {
+                appendLine("id=kaoriostoolbox")
+                appendLine("name=KaoriosToolbox")
+                appendLine("author=Kousei_VN")
+                appendLine("version=$version")
+                appendLine("versionCode=$versionCode")
+                appendLine("description=Kaorios Toolbox")
+            }.toByteArray(Charsets.UTF_8)
+        }
     }
+
+    private fun moduleProp(tag: String): ByteArray = buildModulePropBytes(tag)
 
     // ---------------- jar build (reused) ----------------
 

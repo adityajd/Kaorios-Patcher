@@ -6,7 +6,7 @@ import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.domain.actions.ClassesCleanup
-import com.kaorios.patcher.domain.actions.DexDownloader
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.UpdateKaoriosDexConfig
 import com.kaorios.patcher.domain.usecase.ImportDexUseCase
@@ -47,33 +47,13 @@ object UpdateKaoriosDexScript : ActionScript {
         roots: List<File>,
         progress: (String) -> Unit
     ) {
-        // Tải dex mới TRƯỚC khi xoá payload cũ: mạng lỗi không được làm mất dex đang có.
         val frameworkRoot = roots.firstOrNull { it.name.startsWith("framework") }
             ?: error("Update Kaorios Dex cần framework root trong workspace")
-        val tag = UpdateKaoriosDexConfig.currentTag
-        val cacheKey = "kaoriostoolbox_${tag.replace('/', '_')}"
-        progress("Tải dex KaoriosToolbox $tag từ GitHub…")
-        LogSink.detail("UpdateKaoriosDex", "dex · $REPO_OWNER/$REPO_NAME @$tag")
+        val tag = UpdateKaoriosDexConfig.currentTag.ifBlank { KaoriosPayloadAssets.OFFLINE_TAG }
+        progress("Trích xuất payload dex offline ($tag)…")
+        LogSink.detail("UpdateKaoriosDex", "offline dex · $tag")
 
-        val dexFile = try {
-            DexDownloader.downloadReleaseDex(
-                ctx = ctx,
-                repoOwner = REPO_OWNER,
-                repoName = REPO_NAME,
-                tag = tag,
-                cacheKey = cacheKey
-            ) { bytes, total ->
-                val pct = if (total > 0) "${(bytes * 100 / total)}%" else "${bytes / 1024}KB"
-                progress("Tải dex: $pct")
-            }
-        } catch (t: Throwable) {
-            LogSink.e("UpdateKaoriosDex", "download FAIL: ${t.message}", t)
-            throw IllegalStateException(
-                "Không tải được dex từ release '$tag' của $REPO_OWNER/$REPO_NAME. " +
-                    "Nguyên nhân: ${t.message}",
-                t
-            )
-        }
+        val dexFile = KaoriosPayloadAssets.extractPayloadDex(ctx, File(workDir, ".payload_cache"))
 
         // === Step 1: xóa folder kaorios/kousei ở mọi classesN ===
         progress("Xóa các thư mục kaorios/kousei cũ…")

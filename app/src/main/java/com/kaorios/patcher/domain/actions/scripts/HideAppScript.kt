@@ -2,13 +2,12 @@ package com.kaorios.patcher.domain.actions.scripts
 
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ScriptOp
+import com.kaorios.patcher.domain.actions.smali.AppsFilterBasePatch
 import com.kaorios.patcher.domain.actions.smali.ComputerEnginePatch
 
 /**
- * Script "Hide App" — chỉ chèn hook vào `ComputerEngine.shouldFilterApplication`.
- *
- * Tách khỏi `KaoriosToolbox206Script` để chạy độc lập. Idempotent: nếu
- * `shouldFilterApplication` đã có hook, patcher trả `changed = false` thay vì lỗi.
+ * Script "Hide App" — chèn hook vào `ComputerEngine.shouldFilterApplication` và
+ * `AppsFilterBase.shouldFilterApplication` (khi có mặt trên Android 15-17).
  */
 object HideAppScript : ActionScript {
     override val id = "hide_app"
@@ -23,6 +22,16 @@ object HideAppScript : ActionScript {
             checkBannedWords = false,
             fileTransform = { content ->
                 ComputerEnginePatch.patchVisibilityOnly(content).first
+            }
+        ),
+        ScriptOp(
+            key = "services/AppsFilterBase.shouldFilterApplication",
+            classDescriptor = "Lcom/android/server/pm/AppsFilterBase;",
+            methodSignature = "",
+            checkBannedWords = false,
+            optional = true,
+            fileTransform = { content ->
+                AppsFilterBasePatch.patch(content).first
             }
         )
     )
