@@ -1,4 +1,4 @@
-package com.kousei.kaorios.mcp
+package com.kaorios.patcher.mcp
 
 object McpSetupHelper {
 
