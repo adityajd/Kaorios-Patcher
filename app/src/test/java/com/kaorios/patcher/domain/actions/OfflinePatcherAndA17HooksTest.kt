@@ -817,10 +817,11 @@ class OfflinePatcherAndA17HooksTest {
         AccessibilityManagerServicePatch.verify(patched)
         assertTrue("Must branch with goto/32", patched.contains("goto/32 :kaorios_addclient_ret"))
         assertFalse("Must not emit 8-bit goto", Regex("(?m)^[ \\t]*goto[ \\t]+:kaorios_addclient_ret").containsMatchIn(patched))
+        val retLabelDefRe = Regex("(?m)^[ \\t]*:kaorios_addclient_ret[ \\t]*$")
         val tryEndIdx = patched.indexOf(":try_end_13d")
         val catchIdx = patched.indexOf(".catchall {:try_start_77 .. :try_end_13d} :catchall_139")
         val throwIdx = patched.indexOf("throw v0")
-        val lblIdx = patched.indexOf(":kaorios_addclient_ret\n")
+        val lblIdx = retLabelDefRe.find(patched)?.range?.first ?: -1
         val binderIdx = patched.indexOf("Landroid/os/Binder;->getCallingUid()I")
         val hookIdx = patched.indexOf("KaoriosHook;->maybeSpoofAccessibilityState(IJ)J")
         assertTrue("Trampoline label must follow :try_end_13d, .catchall, and catch handler", lblIdx > tryEndIdx && lblIdx > catchIdx && lblIdx > throwIdx)
@@ -880,7 +881,8 @@ class OfflinePatcherAndA17HooksTest {
         AccessibilityManagerServicePatch.verify(repaired)
         assertTrue(repaired.contains("move-wide/16 v8, v0"))
         assertTrue(repaired.contains("goto/32 :kaorios_addclient_ret"))
-        assertTrue(repaired.indexOf(":kaorios_addclient_ret\n") > repaired.indexOf("throw v0"))
+        val repairedLblIdx = retLabelDefRe.find(repaired)?.range?.first ?: -1
+        assertTrue(repairedLblIdx > repaired.indexOf("throw v0"))
         assertFalse(AccessibilityManagerServicePatch.patch(repaired).second)
 
         // Multi-return: 2 return-wide instructions with different registers route to a single trampoline
