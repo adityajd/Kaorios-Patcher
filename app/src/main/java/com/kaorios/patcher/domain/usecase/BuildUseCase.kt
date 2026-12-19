@@ -53,16 +53,19 @@ class BuildUseCase(private val ctx: Context) {
             readNativeLibAsset: (String) -> ByteArray
         ) {
             val now = System.currentTimeMillis()
-            ZipOutputStream(FileOutputStream(outZip)).use { zout ->
-                for (name in MODULE_TEMPLATE_FILES) {
-                    ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now)
-                }
-                for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
-                    ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now)
-                }
-                ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now)
-                for (jar in newJars) {
-                    ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar)
+            java.io.BufferedOutputStream(FileOutputStream(outZip)).use { bout ->
+                val counting = ZipStored.CountingOutputStream(bout)
+                ZipOutputStream(counting).use { zout ->
+                    for (name in MODULE_TEMPLATE_FILES) {
+                        ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now, offsetOut = counting)
+                    }
+                    for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
+                        ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now, offsetOut = counting)
+                    }
+                    ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now, offsetOut = counting)
+                    for (jar in newJars) {
+                        ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar, offsetOut = counting)
+                    }
                 }
             }
         }

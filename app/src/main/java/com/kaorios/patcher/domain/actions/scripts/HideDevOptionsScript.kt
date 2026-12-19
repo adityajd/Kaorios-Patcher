@@ -30,6 +30,8 @@ object HideDevOptionsScript : ActionScript {
 
                 move-result-object v0
 
+                if-eqz v0, :cond_kaorios
+
                 invoke-virtual {v0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v1

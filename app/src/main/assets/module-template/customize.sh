@@ -35,6 +35,9 @@ fi
 
 ui_print "✅ framework.jar is valid."
 
+if [ -d "$MODPATH/system/framework" ]; then
+  set_perm_recursive "$MODPATH/system/framework" 0 0 0755 0644
+fi
 if [ -d "$MODPATH/system/lib64" ]; then
   set_perm_recursive "$MODPATH/system/lib64" 0 0 0755 0644
 fi
@@ -46,10 +49,8 @@ if [ -f "$LIBKAORI_64" ] || [ -f "$LIBKAORI_32" ]; then
   ui_print "✅ Native PIF libraries installed."
 fi
 
-# Run common tasks for installation and boot-time
-if [ -d "$MODPATH/system" ]; then
-    . "$MODPATH/service.sh"
-fi
+# Note: do NOT source service.sh during installation; service.sh waits for
+# sys.boot_completed=1 and is executed automatically at boot by Magisk/KernelSU.
 
 # Clean up any leftover files from previous deprecated methods
 rm -f /data/data/com.google.android.gms/cache/pif.prop /data/data/com.google.android.gms/pif.prop \

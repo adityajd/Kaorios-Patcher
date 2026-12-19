@@ -55,12 +55,13 @@ object JarArchiver {
         outJar.parentFile?.let(FileIo::ensureDir)
         var count = 0
         BufferedOutputStream(FileOutputStream(outJar)).use { fileOut ->
-            ZipOutputStream(fileOut).use { zip ->
+            val counting = ZipStored.CountingOutputStream(fileOut)
+            ZipOutputStream(counting).use { zip ->
                 if (compress) {
                     zip.setLevel(Deflater.DEFAULT_COMPRESSION)
                     writeDirectoryDeflated(zip, srcDir, srcDir) { count++ }
                 } else {
-                    writeDirectoryStored(zip, srcDir, srcDir) { count++ }
+                    writeDirectoryStored(zip, counting, srcDir, srcDir) { count++ }
                 }
             }
         }
@@ -68,26 +69,42 @@ object JarArchiver {
         return count
     }
 
+    private val CLASSES_DEX_RE = Regex("""^classes(\d*)\.dex$""", RegexOption.IGNORE_CASE)
+
+    private fun entrySortKey(f: File): Triple<Int, Int, String> {
+        if (!f.isDirectory) {
+            val match = CLASSES_DEX_RE.matchEntire(f.name)
+            if (match != null) {
+                val idx = match.groupValues[1].ifEmpty { "1" }.toIntOrNull() ?: Int.MAX_VALUE
+                return Triple(0, idx, f.name)
+            }
+        }
+        return Triple(1, 0, f.name)
+    }
+
     private fun writeDirectoryStored(
         zip: ZipOutputStream,
+        counting: ZipStored.CountingOutputStream,
         root: File,
         current: File,
         onEntry: () -> Unit
     ) {
         val rootPath = root.canonicalPath
-        current.listFiles()?.sortedBy { it.name }?.forEach { f ->
-            val relPath = f.canonicalPath.removePrefix(rootPath).trimStart(File.separatorChar)
-                .replace('\\', '/')
-            if (relPath.isEmpty()) return@forEach
-            if (f.isDirectory) {
-                ZipStored.putStoredDirectory(zip, relPath)
-                onEntry()
-                writeDirectoryStored(zip, root, f, onEntry)
-            } else {
-                ZipStored.putStoredFile(zip, relPath, f)
-                onEntry()
+        current.listFiles()
+            ?.sortedWith(compareBy({ entrySortKey(it).first }, { entrySortKey(it).second }, { entrySortKey(it).third }))
+            ?.forEach { f ->
+                val relPath = f.canonicalPath.removePrefix(rootPath).trimStart(File.separatorChar)
+                    .replace('\\', '/')
+                if (relPath.isEmpty()) return@forEach
+                if (f.isDirectory) {
+                    ZipStored.putStoredDirectory(zip, relPath)
+                    onEntry()
+                    writeDirectoryStored(zip, counting, root, f, onEntry)
+                } else {
+                    ZipStored.putStoredFile(zip, relPath, f, offsetOut = counting)
+                    onEntry()
+                }
             }
-        }
     }
 
     private fun writeDirectoryDeflated(
