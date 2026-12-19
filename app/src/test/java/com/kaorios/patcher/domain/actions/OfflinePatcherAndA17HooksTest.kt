@@ -720,11 +720,12 @@ class OfflinePatcherAndA17HooksTest {
                 .locals 3
                 const/4 v0, 0x0
                 if-nez p1, :cond_ret
+                return-object v0
+                :cond_ret
                 const/4 v1, 0x1
                 new-array v2, v1, [Ljava/security/cert/Certificate;
                 aput-object v0, v2, v0
                 return-object v2
-                :cond_ret
                 return-object v0
             .end method
 
