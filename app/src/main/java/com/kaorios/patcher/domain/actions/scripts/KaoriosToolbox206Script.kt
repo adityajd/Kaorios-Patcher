@@ -2,8 +2,10 @@ package com.kaorios.patcher.domain.actions.scripts
 
 import android.content.Context
 import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ActionState
+import com.kaorios.patcher.domain.actions.ClassesCleanup
 import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.PatchMode
 import com.kaorios.patcher.domain.actions.ScriptOp
@@ -14,6 +16,7 @@ import com.kaorios.patcher.domain.actions.smali.TargetPatcher
 import com.kaorios.patcher.domain.actions.smali.TargetStatus
 import com.kaorios.patcher.domain.actions.smali.TreeVerifier
 import com.kaorios.patcher.domain.usecase.ImportDexUseCase
+import com.kaorios.patcher.util.FileIo
 import java.io.File
 
 /**
@@ -28,6 +31,35 @@ object KaoriosToolbox206Script : ActionScript {
 
     const val REPO_OWNER = "hzzmonetvn"
     const val REPO_NAME = "Kaorios-Toolbox"
+    private val STALE_KAORIOS_FOLDERS = setOf("kaorios", "kousei")
+
+    /**
+     * Removes any previously imported `kaorios`/`kousei` folders across all roots and
+     * prunes empty `classesN` directories so older manually imported DEX files cannot
+     * shadow the newly imported offline `classes.dex` at runtime.
+     */
+    internal fun pruneStaleKaoriosFolders(roots: List<File>): Pair<Int, Int> {
+        var deletedFolders = 0
+        for (root in roots) {
+            val classesDirs = root.listFiles()
+                ?.filter { it.isDirectory && it.name.startsWith("classes", ignoreCase = true) }
+                ?: continue
+            for (cd in classesDirs) {
+                val victims = cd.walkTopDown()
+                    .filter { it.isDirectory && it.name in STALE_KAORIOS_FOLDERS }
+                    .toList()
+                if (victims.isEmpty()) continue
+                victims.forEach { v ->
+                    FileIo.deleteRecursively(v)
+                    deletedFolders++
+                    LogSink.d("Actions", "Toolbox dex: removed stale folder ${v.absolutePath}")
+                }
+                DexEditedStore.setEditedFlag(root, cd.name, 1)
+            }
+        }
+        val prunedDirs = ClassesCleanup.pruneEmpty(roots)
+        return deletedFolders to prunedDirs
+    }
 
     override val operations: List<ScriptOp> = listOf(
         hookOp("framework/ActivityThread", "ActivityThread.smali"),
@@ -90,6 +122,12 @@ object KaoriosToolbox206Script : ActionScript {
         LogSink.detail("Actions", "Toolbox offline dex · $tag")
 
         val dexFile = KaoriosPayloadAssets.extractPayloadDex(ctx, File(workDir, ".payload_cache"))
+
+        val (deletedFolders, prunedDirs) = pruneStaleKaoriosFolders(roots)
+        if (deletedFolders > 0 || prunedDirs > 0) {
+            LogSink.detail("Actions", "Toolbox dex: pruned $deletedFolders stale kaorios/kousei folder(s), $prunedDirs empty classesN dir(s)")
+            progress("Removed $deletedFolders stale Kaorios folder(s) before import…")
+        }
 
         progress("Importing Toolbox dex into ${frameworkRoot.name}…")
         val imported = ImportDexUseCase(ctx).invoke(frameworkRoot, dexFile, ownsFile = false)

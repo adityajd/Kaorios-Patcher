@@ -338,8 +338,15 @@ object KeystorePatch {
             (if (directive.groupValues[1] == "registers") 2 else 0)
         require(localsCount >= 2) { "engineGetCertificate requires two existing local registers" }
 
+        val dirEnd = if (body.getOrNull(directive.range.last) == '\n') {
+            directive.range.last + 1
+        } else {
+            val nlAfter = body.indexOf('\n', directive.range.last + 1)
+            if (nlAfter < 0) body.length else nlAfter + 1
+        }
+        val injectAt = SmaliOps.scratchEntryOffset(body, dirEnd)
         val label = SmaliOps.uniqueLabel(":kaorios_certificate_stock", body)
-        val inject = "\n    invoke-virtual/range {p0 .. p1}, " +
+        val inject = "    invoke-virtual/range {p0 .. p1}, " +
             "Landroid/security/keystore2/AndroidKeyStoreSpi;->engineGetCertificateChain" +
             "(Ljava/lang/String;)[Ljava/security/cert/Certificate;\n" +
             "    move-result-object v0\n" +
@@ -351,7 +358,7 @@ object KeystorePatch {
             "    return-object v0\n" +
             "    $label\n"
 
-        val newBody = body.substring(0, directive.range.last + 1) + inject + body.substring(directive.range.last + 1)
+        val newBody = body.substring(0, injectAt) + inject + body.substring(injectAt)
         val patched = chainPatched.substring(0, start) + newBody + chainPatched.substring(end)
         return patched to true
     }

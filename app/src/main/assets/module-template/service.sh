@@ -37,7 +37,7 @@ echo "=== SET PROPERTIES ==="
 for item in $PROPERTIES; do
     key="${item%%=*}"
     val="${item#*=}"
-    $resetprop "$key" "$val"
+    $resetprop -n "$key" "$val"
 done
 
 echo "Done!"

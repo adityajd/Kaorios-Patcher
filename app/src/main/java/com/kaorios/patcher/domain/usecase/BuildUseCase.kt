@@ -55,8 +55,10 @@ class BuildUseCase(private val ctx: Context) {
             "META-INF/com/google/android/update-binary",
             "META-INF/com/google/android/updater-script",
             "customize.sh",
+            "post-fs-data.sh",
             "service.sh",
             "action.sh",
+            "sepolicy.rule",
             "system.prop",
             PERMISSIONS_XML_ENTRY
         )

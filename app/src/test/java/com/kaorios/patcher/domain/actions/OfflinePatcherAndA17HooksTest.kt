@@ -649,4 +649,123 @@ class OfflinePatcherAndA17HooksTest {
         assertEquals("v2.0.6.2", tag3)
         assertEquals("KaoriosToolbox-2.0.6.2-release.apk", asset3.name)
     }
+
+    @Test
+    fun buildModuleZipIncludesSepolicyAndPostFsData() {
+        val outDir = tmp.newFolder("module-sepolicy")
+        val fakeJar = File(outDir, "framework.jar").apply { writeText("jar-bytes") }
+        val zipFile = File(outDir, "module.zip")
+
+        BuildUseCase.writeModuleZip(
+            outZip = zipFile,
+            newJars = listOf(fakeJar),
+            tag = KaoriosPayloadAssets.OFFLINE_TAG,
+            readTemplateAsset = { name -> "template:$name".toByteArray() },
+            readNativeLibAsset = { rel -> "so:$rel".toByteArray() }
+        )
+
+        ZipFile(zipFile).use { zf ->
+            assertTrue("Missing sepolicy.rule", zf.getEntry("sepolicy.rule") != null)
+            assertTrue("Missing post-fs-data.sh", zf.getEntry("post-fs-data.sh") != null)
+        }
+    }
+
+    @Test
+    fun keyStore2PatchNullGuardsLambdaAndVerifyRejectsUnpatchedLambda() {
+        val ks2Smali = """
+            .class public Landroid/security/KeyStore2;
+            .super Ljava/lang/Object;
+
+            .method public getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;
+                .locals 1
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+
+            .method public deleteKey(Landroid/system/keystore2/KeyDescriptor;)V
+                .locals 0
+                return-void
+            .end method
+
+            .method private static synthetic lambda${'$'}getSecurityLevel(I)Landroid/security/KeyStoreSecurityLevel;
+                .locals 1
+                new-instance v0, Landroid/security/KeyStoreSecurityLevel;
+                invoke-direct {v0}, Landroid/security/KeyStoreSecurityLevel;-><init>()V
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val (patched, changed) = KeyStore2Patch.patch(ks2Smali)
+        assertTrue(changed)
+        assertTrue("Expected null check before setSecurityLevelInt", patched.contains("if-eqz v"))
+        assertTrue(patched.contains("setSecurityLevelInt(I)V"))
+
+        val broken = patched.replace("setSecurityLevelInt(I)V", "noop(I)V")
+        var rejected = false
+        try {
+            KeyStore2Patch.verify(broken)
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue("Expected verify() to reject lambda missing setSecurityLevelInt(I)V", rejected)
+    }
+
+    @Test
+    fun keystorePatchInsertsEngineGetCertificateAfterPreamble() {
+        val spiSmali = """
+            .class public Landroid/security/keystore2/AndroidKeyStoreSpi;
+            .super Ljava/security/KeyStoreSpi;
+
+            .method public engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;
+                .locals 3
+                const/4 v0, 0x0
+                if-nez p1, :cond_ret
+                const/4 v1, 0x1
+                new-array v2, v1, [Ljava/security/cert/Certificate;
+                aput-object v0, v2, v0
+                return-object v2
+                :cond_ret
+                return-object v0
+            .end method
+
+            .method public engineGetCertificate(Ljava/lang/String;)Ljava/security/cert/Certificate;
+                .locals 2
+                .param p1, "alias"    # Ljava/lang/String;
+                    .annotation build Landroid/annotation/NonNull;
+                    .end annotation
+                .end param
+                .prologue
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val (patched, changed) = KeystorePatch.patchSpi(spiSmali)
+        assertTrue(changed)
+        val prologueIdx = patched.indexOf(".prologue")
+        val hookIdx = patched.indexOf("->engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;", prologueIdx - 10)
+        assertTrue("Hook must appear after .param/.annotation/.prologue preamble", prologueIdx >= 0 && hookIdx > prologueIdx)
+    }
+
+    @Test
+    fun pruneStaleKaoriosFoldersRemovesLegacyDexDuplicatesAcrossRoots() {
+        val fwRoot = tmp.newFolder("framework_dex_decomp")
+        val svcRoot = tmp.newFolder("services_dex_decomp")
+        val fwOnlyKaorios = File(fwRoot, "classes7/android/security/kaorios").apply { mkdirs() }
+        File(fwOnlyKaorios, "Old.smali").writeText(".class public Lold;\n")
+        val svcMixed = File(svcRoot, "classes5/android/security/kaorios").apply { mkdirs() }
+        File(svcMixed, "Old.smali").writeText(".class public Lold;\n")
+        val svcKeep = File(svcRoot, "classes5/com/android/server/Keep.smali").apply {
+            parentFile?.mkdirs()
+            writeText(".class public Lcom/android/server/Keep;\n")
+        }
+
+        val (deleted, pruned) = com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script
+            .pruneStaleKaoriosFolders(listOf(fwRoot, svcRoot))
+        assertEquals(2, deleted)
+        assertEquals(1, pruned)
+        assertTrue("Empty classes7 must be pruned", !File(fwRoot, "classes7").exists())
+        assertTrue("Non-empty classes5 must remain", svcKeep.isFile)
+        assertTrue("Stale kaorios dir must be removed", !svcMixed.exists())
+    }
 }

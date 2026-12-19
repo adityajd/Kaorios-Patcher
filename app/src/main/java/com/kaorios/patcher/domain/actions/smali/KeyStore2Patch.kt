@@ -87,10 +87,13 @@ object KeyStore2Patch {
                     val norm = SmaliOps.normalizeWithPreserved(lbody, ptypes, 2, listOf(secSlot))
                     val secReg = norm.saved.getValue(secSlot)
                     val lscratch = norm.scratch
+                    val nullLbl = SmaliOps.uniqueLabel(":cond_kaorios_ksl_null", norm.body)
                     val (patchedL, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, lineNl ->
                         "${indent}move-object/16 v$lscratch, $reg$lineNl" +
+                            "${indent}if-eqz v$lscratch, $nullLbl$lineNl" +
                             "${indent}move/16 v${lscratch + 1}, v$secReg$lineNl" +
-                            "${indent}invoke-virtual/range {v$lscratch .. v${lscratch + 1}}, $KSL_CLASS_DESC->setSecurityLevelInt(I)V$lineNl"
+                            "${indent}invoke-virtual/range {v$lscratch .. v${lscratch + 1}}, $KSL_CLASS_DESC->setSecurityLevelInt(I)V$lineNl" +
+                            "${indent}$nullLbl$lineNl"
                     }
                     text = text.substring(0, lam.range.first) + patchedL + ".end method" +
                         text.substring(lam.range.last + 1)
@@ -117,6 +120,14 @@ object KeyStore2Patch {
         SmaliOps.findMethodSpanBySig(content, DEL_SIG)?.let { delSpan ->
             require(delSpan.body.split(KS2_DELETE_HOOK).size - 1 == 1) {
                 "KeyStore2: deleteKey missing deleteKeyIfVirtual hook"
+            }
+        }
+        val lam = Regex(
+            "(?ms)^(\\.method[^\\n]*lambda\\\$getSecurityLevel[^\\n]*\\)Landroid/security/KeyStoreSecurityLevel;.*?\\.end method)"
+        ).find(content)
+        if (lam != null && "KeyStoreSecurityLevel;-><init>" in lam.groupValues[1]) {
+            require("setSecurityLevelInt(I)V" in lam.groupValues[1]) {
+                "KeyStore2: lambda\$getSecurityLevel missing setSecurityLevelInt(I)V call"
             }
         }
     }

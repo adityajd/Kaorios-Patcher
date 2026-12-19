@@ -37,18 +37,23 @@ ui_print "✅ framework.jar is valid."
 
 if [ -d "$MODPATH/system/framework" ]; then
   set_perm_recursive "$MODPATH/system/framework" 0 0 0755 0644
+  chcon -R u:object_r:system_file:s0 "$MODPATH/system/framework" 2>/dev/null || true
 fi
 if [ -d "$MODPATH/system/etc/permissions" ]; then
   set_perm_recursive "$MODPATH/system/etc/permissions" 0 0 0755 0644
+  chcon -R u:object_r:system_file:s0 "$MODPATH/system/etc/permissions" 2>/dev/null || true
 fi
 if [ -d "$MODPATH/system/lib64" ]; then
   set_perm_recursive "$MODPATH/system/lib64" 0 0 0755 0644
+  chcon -R u:object_r:system_file:s0 "$MODPATH/system/lib64" 2>/dev/null || true
 fi
 if [ -d "$MODPATH/system/lib" ]; then
   set_perm_recursive "$MODPATH/system/lib" 0 0 0755 0644
+  chcon -R u:object_r:system_file:s0 "$MODPATH/system/lib" 2>/dev/null || true
 fi
 if [ -d "$MODPATH/system/priv-app" ]; then
   set_perm_recursive "$MODPATH/system/priv-app" 0 0 0755 0644
+  chcon -R u:object_r:system_file:s0 "$MODPATH/system/priv-app" 2>/dev/null || true
   ui_print "✅ KaoriosToolbox priv-app installed."
 fi
 
