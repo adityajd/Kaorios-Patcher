@@ -118,7 +118,7 @@ object KaoriosToolbox206Script : ActionScript {
         }
 
         ActionState.setScriptTag(workDir, ActionState.SCRIPT_ID_TOOLBOX_206, tag)
-        progress("Import Toolbox dex offline xong → $imported ($tag)")
+        progress("Offline Toolbox dex imported → $imported ($tag)")
     }
 
     /**

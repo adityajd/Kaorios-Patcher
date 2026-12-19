@@ -50,17 +50,18 @@ data class ScriptOp(
 )
 
 /**
- * Thứ tự thực thi. Giá trị càng nhỏ chạy càng sớm.
+ * Execution order. Smaller values run earlier.
  *
- * `TOOLBOX` đứng trước `REMOVE_*` vì KaoriosToolbox import dex và patch caller; các
- * script remove/patch lẻ chạy sau trên cùng workspace.
+ * Pre-cleanup (`REMOVE_HOOKS`, `REMOVE_INVOKE_CUSTOM`, `REMOVE_BUILD_FLAG`) and `REBUILD`
+ * run BEFORE `TOOLBOX`/`UPDATE` so existing hooks are stripped and dex buckets rebalanced
+ * before importing the Kaorios payload dex and wiring downstream helper hooks.
  */
 enum class ScriptPriority(val order: Int) {
-    TOOLBOX(0),
-    REMOVE_HOOKS(1),
-    REMOVE_INVOKE_CUSTOM(2),
-    REMOVE_BUILD_FLAG(3),
-    REBUILD(4),
+    REMOVE_HOOKS(0),
+    REMOVE_INVOKE_CUSTOM(1),
+    REMOVE_BUILD_FLAG(2),
+    REBUILD(3),
+    TOOLBOX(4),
     UPDATE(5),
     HIDE_DEV_OPTIONS(6),
     HIDE_APP(7),

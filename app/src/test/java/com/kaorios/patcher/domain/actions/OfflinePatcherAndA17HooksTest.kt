@@ -448,4 +448,29 @@ class OfflinePatcherAndA17HooksTest {
         val stale = BuildUseCase.staleDexFilesToRemove(decompDir, jarDir, map)
         assertEquals(listOf("classes8.dex"), stale.map { it.name })
     }
+
+    @Test
+    fun sortForExecutionRunsRemoveHooksAndRedivisionBeforeToolboxAndHelpers() {
+        val selected = listOf(
+            com.kaorios.patcher.domain.actions.scripts.DisableSecureFlagScript.id,
+            com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script.id,
+            "dex_redivision",
+            com.kaorios.patcher.domain.actions.scripts.RemoveHooksScript.id,
+            HideDevOptionsScript.id,
+            RemoveInvokeCustomScript.id
+        ).map { id -> ActionsRegistry.all.first { it.script.id == id } }
+
+        val orderedIds = ActionsRegistry.sortForExecution(selected).map { it.script.id }
+        assertTrue(orderedIds.indexOf("remove_hooks") < orderedIds.indexOf("kaoriostoolbox_206"))
+        assertTrue(orderedIds.indexOf("remove_invoke_custom") < orderedIds.indexOf("kaoriostoolbox_206"))
+        assertTrue(orderedIds.indexOf("dex_redivision") < orderedIds.indexOf("kaoriostoolbox_206"))
+        assertTrue(orderedIds.indexOf("kaoriostoolbox_206") < orderedIds.indexOf("hide_dev_options"))
+        assertTrue(orderedIds.indexOf("kaoriostoolbox_206") < orderedIds.indexOf("disable_secure_flag"))
+
+        val updateOrder = ActionsRegistry.sortForExecution(
+            listOf("update_kaorios_dex", "remove_hooks", "dex_redivision")
+                .map { id -> ActionsRegistry.all.first { it.script.id == id } }
+        ).map { it.script.id }
+        assertEquals(listOf("remove_hooks", "dex_redivision", "update_kaorios_dex"), updateOrder)
+    }
 }
