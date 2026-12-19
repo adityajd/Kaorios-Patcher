@@ -328,7 +328,7 @@ object JarDiagnostics {
                 }
             }
             if (eocdOffset < 0) return result
-            val eocdBuf = ByteBuffer.wrap(tail, eocdOffset, 22).order(ByteOrder.LITTLE_ENDIAN)
+            val eocdBuf = ByteBuffer.wrap(tail, eocdOffset, 22).slice().order(ByteOrder.LITTLE_ENDIAN)
             val totalCdEntries = eocdBuf.getShort(10).toInt() and 0xFFFF
             val cdSize = eocdBuf.getInt(12).toLong() and 0xFFFFFFFFL
             val cdOffset = eocdBuf.getInt(16).toLong() and 0xFFFFFFFFL

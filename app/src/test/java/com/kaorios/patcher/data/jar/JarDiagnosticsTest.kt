@@ -58,7 +58,7 @@ class JarDiagnosticsTest {
 
         val dex = report.dexEntries.single()
         assertEquals("classes.dex", dex.name)
-        assertEquals(0, dex.mod4)
+        assertEquals("dex mod4 off=${dex.dataOffset}", 0, dex.mod4)
         assertEquals("039", dex.dexVersion)
         assertEquals(7, dex.classCount)
         assertEquals(345, dex.methodCount)
