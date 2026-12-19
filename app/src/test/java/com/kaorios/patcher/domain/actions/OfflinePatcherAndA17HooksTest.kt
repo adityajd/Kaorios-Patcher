@@ -17,6 +17,7 @@ import com.kaorios.patcher.domain.actions.smali.TargetPatcher
 import com.kaorios.patcher.domain.actions.smali.TargetStatus
 import com.kaorios.patcher.domain.usecase.BuildUseCase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
