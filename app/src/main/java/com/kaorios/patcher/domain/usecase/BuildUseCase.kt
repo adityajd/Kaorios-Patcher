@@ -11,6 +11,7 @@ import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.R
+import com.kaorios.patcher.domain.actions.DexDownloader
 import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.Toolbox206Config
 import com.kaorios.patcher.domain.model.WorkMode
@@ -22,6 +23,7 @@ import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
@@ -36,6 +38,19 @@ import java.util.zip.ZipOutputStream
 class BuildUseCase(private val ctx: Context) {
 
     internal companion object {
+        private const val PRIV_APP_APK_ENTRY = "system/priv-app/KaoriosToolbox/KaoriosToolbox.apk"
+        private const val PRIV_APP_LIB_PREFIX = "system/priv-app/KaoriosToolbox/lib"
+        private const val PERMISSIONS_XML_ENTRY = "system/etc/permissions/com.kousei.kaorios.xml"
+        private val APK_LIB_SO_REGEX = Regex("""^lib/([^/]+)/([^/]+\.so)$""")
+
+        internal fun mapApkAbiToPrivAppDir(apkAbi: String): String? = when (apkAbi.lowercase(Locale.US)) {
+            "arm64-v8a" -> "arm64"
+            "armeabi-v7a", "armeabi" -> "arm"
+            "x86" -> "x86"
+            "x86_64" -> "x86_64"
+            else -> null
+        }
+
         private val MODULE_TEMPLATE_FILES = listOf(
             "META-INF/com/google/android/update-binary",
             "META-INF/com/google/android/updater-script",
@@ -43,7 +58,7 @@ class BuildUseCase(private val ctx: Context) {
             "service.sh",
             "action.sh",
             "system.prop",
-            "system/etc/permissions/com.kousei.kaorios.xml"
+            PERMISSIONS_XML_ENTRY
         )
 
         fun writeModuleZip(
@@ -51,14 +66,21 @@ class BuildUseCase(private val ctx: Context) {
             newJars: List<File>,
             tag: String,
             readTemplateAsset: (String) -> ByteArray,
-            readNativeLibAsset: (String) -> ByteArray
+            readNativeLibAsset: (String) -> ByteArray,
+            toolboxApk: File? = null
         ) {
             val now = System.currentTimeMillis()
             java.io.BufferedOutputStream(FileOutputStream(outZip)).use { bout ->
                 val counting = ZipStored.CountingOutputStream(bout)
                 ZipOutputStream(counting).use { zout ->
                     for (name in MODULE_TEMPLATE_FILES) {
-                        ZipStored.putStoredBytes(zout, name, readTemplateAsset(name), now, offsetOut = counting)
+                        val bytes = readTemplateAsset(name)
+                        if (name == PERMISSIONS_XML_ENTRY) {
+                            require(bytes.isNotEmpty()) {
+                                "Mandatory permissions XML asset is empty: $PERMISSIONS_XML_ENTRY"
+                            }
+                        }
+                        ZipStored.putStoredBytes(zout, name, bytes, now, offsetOut = counting)
                     }
                     for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
                         ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now, offsetOut = counting)
@@ -66,6 +88,36 @@ class BuildUseCase(private val ctx: Context) {
                     ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now, offsetOut = counting)
                     for (jar in newJars) {
                         ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar, offsetOut = counting)
+                    }
+                    if (toolboxApk != null) {
+                        require(toolboxApk.isFile && toolboxApk.length() > 0L) {
+                            "Toolbox APK file missing or empty: ${toolboxApk.absolutePath}"
+                        }
+                        ZipFile(toolboxApk).use { zf ->
+                            require(zf.getEntry("AndroidManifest.xml") != null) {
+                                "Toolbox APK is missing AndroidManifest.xml: ${toolboxApk.name}"
+                            }
+                            ZipStored.putStoredFile(zout, PRIV_APP_APK_ENTRY, toolboxApk, offsetOut = counting)
+                            val libEntries = zf.entries().asSequence()
+                                .filter { !it.isDirectory }
+                                .mapNotNull { entry ->
+                                    val m = APK_LIB_SO_REGEX.matchEntire(entry.name) ?: return@mapNotNull null
+                                    val mappedAbi = mapApkAbiToPrivAppDir(m.groupValues[1]) ?: return@mapNotNull null
+                                    Triple(entry, mappedAbi, m.groupValues[2])
+                                }
+                                .sortedBy { "${it.second}/${it.third}" }
+                                .toList()
+                            for ((entry, mappedAbi, soName) in libEntries) {
+                                val bytes = zf.getInputStream(entry).use { it.readBytes() }
+                                ZipStored.putStoredBytes(
+                                    zout,
+                                    "$PRIV_APP_LIB_PREFIX/$mappedAbi/$soName",
+                                    bytes,
+                                    now,
+                                    offsetOut = counting
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -110,7 +162,8 @@ class BuildUseCase(private val ctx: Context) {
         val outputs: List<File>,
         val compiledDex: Int,
         val kind: BuildKind,
-        val moduleTag: String? = null
+        val moduleTag: String? = null,
+        val toolboxApkName: String? = null
     )
 
     suspend fun invoke(
@@ -118,6 +171,7 @@ class BuildUseCase(private val ctx: Context) {
         mode: WorkMode,
         kind: BuildKind,
         exportTreeUri: Uri?,
+        includeToolboxApk: Boolean = false,
         progress: (stage: String) -> Unit = {}
     ): Result = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
@@ -165,6 +219,7 @@ class BuildUseCase(private val ctx: Context) {
 
         val finalOutputs: List<File>
         val moduleTag: String?
+        var toolboxApkName: String? = null
         if (kind == BuildKind.JAR) {
             finalOutputs = producedJars
             moduleTag = null
@@ -173,8 +228,40 @@ class BuildUseCase(private val ctx: Context) {
             val tag = ActionState.preferredModuleTag(workDir) ?: KaoriosPayloadAssets.OFFLINE_TAG
             LogSink.detail("Build", "module zip version: $tag")
 
+            var downloadedApk: File? = null
+            if (includeToolboxApk) {
+                progress(ctx.getString(R.string.build_progress_download_toolbox_apk))
+                var lastPct = -1
+                val (asset, apkFile) = try {
+                    DexDownloader.downloadToolboxApk(ctx, preferredTag = tag) { bytes, total ->
+                        if (total > 0L) {
+                            val pct = ((bytes * 100L) / total).toInt().coerceIn(0, 100)
+                            if (pct != lastPct && (pct % 10 == 0 || pct == 100)) {
+                                lastPct = pct
+                                progress(
+                                    ctx.getString(
+                                        R.string.build_progress_download_toolbox_apk_fmt,
+                                        String.format(Locale.US, "%.1f", bytes / (1024f * 1024f)),
+                                        String.format(Locale.US, "%.1f", total / (1024f * 1024f))
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    LogSink.e("Build", "Toolbox APK download failed", t)
+                    throw IllegalStateException(
+                        ctx.getString(R.string.build_toolbox_apk_download_failed_fmt, t.message ?: "?"),
+                        t
+                    )
+                }
+                LogSink.detail("Build", "toolbox apk · ${asset.name} (${apkFile.length()}B)")
+                downloadedApk = apkFile
+                toolboxApkName = asset.name
+            }
+
             progress(ctx.getString(R.string.build_progress_write_module_zip))
-            val outZip = buildModuleZip(outputsDir, producedJars, tag)
+            val outZip = buildModuleZip(outputsDir, producedJars, tag, downloadedApk)
             LogSink.detail("Build", "module zip · ${outZip.name} (${outZip.length()}B)")
             JarDiagnostics.logInspection(
                 "Build",
@@ -196,15 +283,21 @@ class BuildUseCase(private val ctx: Context) {
 
         val dt = System.currentTimeMillis() - t0
         LogSink.section("Build", "done · $compiled dex · ${finalOutputs.size} output · ${dt}ms")
-        Result(finalOutputs, compiled, kind, moduleTag)
+        Result(finalOutputs, compiled, kind, moduleTag, toolboxApkName)
     }
 
     /**
      * Đóng module Magisk/KernelSU offline từ `assets/module-template` + native `.so` nhúng trong
      * `assets/kaorios-payload/system/...`; `module.prop` mang version payload, `system/framework/<name>.jar`
-     * là các jar vừa build.
+     * là các jar vừa build. Khi [toolboxApk] được cung cấp, APK và thư viện `lib/<abi>/*.so` được
+     * nhúng vào `system/priv-app/KaoriosToolbox/`.
      */
-    private fun buildModuleZip(outputsDir: File, newJars: List<File>, tag: String): File {
+    private fun buildModuleZip(
+        outputsDir: File,
+        newJars: List<File>,
+        tag: String,
+        toolboxApk: File? = null
+    ): File {
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val outZip = File(outputsDir, "kaoriostoolbox_${tag.replace('/', '_')}_$ts.zip")
         writeModuleZip(
@@ -212,7 +305,8 @@ class BuildUseCase(private val ctx: Context) {
             newJars = newJars,
             tag = tag,
             readTemplateAsset = { name -> ctx.assets.open("module-template/$name").use { it.readBytes() } },
-            readNativeLibAsset = { relPath -> ctx.assets.open("kaorios-payload/$relPath").use { it.readBytes() } }
+            readNativeLibAsset = { relPath -> ctx.assets.open("kaorios-payload/$relPath").use { it.readBytes() } },
+            toolboxApk = toolboxApk
         )
         return outZip
     }

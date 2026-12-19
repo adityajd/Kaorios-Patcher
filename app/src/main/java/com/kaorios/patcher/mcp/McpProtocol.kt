@@ -34,7 +34,12 @@ interface McpBackend {
     suspend fun writeSmali(workDir: String?, path: String, content: String?, target: String?, replacement: String?): String
     suspend fun decompileToJava(workDir: String?, path: String, includeSiblings: Boolean): String
     suspend fun runActions(workDir: String?, scripts: List<String>, patchMode: String, redivisionLimit: Int?): String
-    suspend fun buildOutput(workDir: String?, kind: String, exportDir: String?): String
+    suspend fun buildOutput(
+        workDir: String?,
+        kind: String,
+        exportDir: String?,
+        includeToolboxApk: Boolean = false
+    ): String
     suspend fun getLogs(limit: Int, filter: String?): String
 }
 
@@ -233,6 +238,7 @@ class McpHandler(
                     prop("kind", "string", "MODULE or JAR (default MODULE)")
                     prop("workDir", "string", "Optional workspace path")
                     prop("exportDir", "string", "Optional output directory on device storage (e.g. /sdcard/Download/KaoriosOut)")
+                    prop("includeToolboxApk", "boolean", "Download latest KaoriosToolbox APK from hzzmonetvn/Kaorios-Toolbox GitHub releases and bundle into system/priv-app (default false)")
                 }
             )
             add(
@@ -297,7 +303,8 @@ class McpHandler(
                 "build_output" -> backend.buildOutput(
                     workDir = args.str("workDir"),
                     kind = args.str("kind") ?: "MODULE",
-                    exportDir = args.str("exportDir")
+                    exportDir = args.str("exportDir"),
+                    includeToolboxApk = args.bool("includeToolboxApk") ?: false
                 )
                 "get_logs" -> backend.getLogs(
                     limit = (args.int("limit") ?: 100).coerceIn(1, 2000),

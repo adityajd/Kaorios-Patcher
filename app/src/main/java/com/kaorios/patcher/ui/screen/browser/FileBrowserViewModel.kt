@@ -554,7 +554,11 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     // ----------------------- Build -----------------------
 
-    fun build(treeUri: Uri?, kind: BuildUseCase.BuildKind = BuildUseCase.BuildKind.JAR) =
+    fun build(
+        treeUri: Uri?,
+        kind: BuildUseCase.BuildKind = BuildUseCase.BuildKind.JAR,
+        includeToolboxApk: Boolean = false
+    ) =
         viewModelScope.launch {
             val s = _state.value
             val workDir = s.workDir ?: return@launch
@@ -565,11 +569,18 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 buildDone = null
             )
             runCatching {
-                BuildUseCase(getApplication()).invoke(workDir, s.mode, kind, treeUri) { stage ->
+                BuildUseCase(getApplication()).invoke(
+                    workDir = workDir,
+                    mode = s.mode,
+                    kind = kind,
+                    exportTreeUri = treeUri,
+                    includeToolboxApk = includeToolboxApk
+                ) { stage ->
                     _state.value = _state.value.copy(buildStage = stage)
                 }
             }.onSuccess { r ->
                 val app = getApplication<Application>()
+                val apkSuffix = r.toolboxApkName?.let { " (+ $it)" }.orEmpty()
                 val msg = when (r.kind) {
                     BuildUseCase.BuildKind.JAR -> app.getString(
                         R.string.build_done_jar_fmt,
@@ -580,11 +591,11 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                         R.string.build_done_module_fmt,
                         r.compiledDex,
                         r.moduleTag ?: app.getString(R.string.label_latest)
-                    )
+                    ) + apkSuffix
                 }
                 val logMsg = when (r.kind) {
                     BuildUseCase.BuildKind.JAR -> "JAR build complete: ${r.compiledDex} dex, ${r.outputs.size} jar file(s)"
-                    BuildUseCase.BuildKind.MODULE -> "Module build complete: ${r.compiledDex} dex, module tag ${r.moduleTag ?: "latest"}"
+                    BuildUseCase.BuildKind.MODULE -> "Module build complete: ${r.compiledDex} dex, module tag ${r.moduleTag ?: "latest"}$apkSuffix"
                 }
                 LogSink.i("Browser", logMsg)
                 _state.value = _state.value.copy(building = false, buildDone = msg, buildError = null)

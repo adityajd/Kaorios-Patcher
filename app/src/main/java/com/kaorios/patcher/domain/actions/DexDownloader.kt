@@ -7,12 +7,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipFile
 
 /**
  * HTTP download helper cho asset của GitHub release.
@@ -26,9 +29,123 @@ import java.net.URL
 object DexDownloader {
 
     private const val TAG = "DexDownloader"
+    const val TOOLBOX_REPO_OWNER = "hzzmonetvn"
+    const val TOOLBOX_REPO_NAME = "Kaorios-Toolbox"
     private val json = Json { ignoreUnknownKeys = true }
 
     data class Asset(val name: String, val downloadUrl: String, val size: Long)
+
+    internal fun normalizeReleaseTag(tag: String): String =
+        tag.trim().removePrefix("v").removePrefix("V")
+
+    internal fun isToolboxApkAsset(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".apk") &&
+            lower.contains("toolbox") &&
+            !lower.contains("framework") &&
+            !lower.contains("patcher")
+    }
+
+    /**
+     * Pure-JVM selector over GitHub `/repos/{owner}/{repo}/releases?per_page=15` JSON.
+     * Supports pre-releases (unlike `/releases/latest`) and matches tags ignoring leading `v`.
+     */
+    internal fun selectToolboxApkAssetFromReleasesJson(
+        releasesJson: String,
+        preferredTag: String? = null
+    ): Pair<String, Asset> {
+        val releases = json.parseToJsonElement(releasesJson).jsonArray
+        val nonDraft = releases.map { it.jsonObject }.filter { obj ->
+            obj["draft"]?.jsonPrimitive?.booleanOrNull != true
+        }
+
+        fun pickAsset(releaseObj: JsonObject): Asset? {
+            val assets = releaseObj["assets"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+            val candidates = assets.filter { a ->
+                val name = a["name"]?.jsonPrimitive?.contentOrNull ?: return@filter false
+                isToolboxApkAsset(name)
+            }
+            if (candidates.isEmpty()) return null
+            val chosen = candidates.firstOrNull { a ->
+                val n = a["name"]?.jsonPrimitive?.contentOrNull?.lowercase().orEmpty()
+                !n.contains("unsigned") && !n.contains("debug")
+            } ?: candidates.first()
+            val name = chosen["name"]?.jsonPrimitive?.contentOrNull ?: return null
+            val url = chosen["browser_download_url"]?.jsonPrimitive?.contentOrNull
+                ?: error("Asset $name has no browser_download_url.")
+            val size = chosen["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: -1L
+            return Asset(name, url, size)
+        }
+
+        val normalizedPreferred = preferredTag?.let(::normalizeReleaseTag)?.takeIf { it.isNotEmpty() }
+        if (normalizedPreferred != null) {
+            val preferred = nonDraft.firstOrNull { obj ->
+                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@firstOrNull false
+                normalizeReleaseTag(tag).equals(normalizedPreferred, ignoreCase = true)
+            }
+            if (preferred != null) {
+                val asset = pickAsset(preferred)
+                if (asset != null) {
+                    val tag = preferred["tag_name"]?.jsonPrimitive?.contentOrNull ?: normalizedPreferred
+                    return tag to asset
+                }
+            }
+        }
+
+        for (releaseObj in nonDraft) {
+            val asset = pickAsset(releaseObj) ?: continue
+            val tag = releaseObj["tag_name"]?.jsonPrimitive?.contentOrNull ?: ""
+            return tag to asset
+        }
+
+        error("No KaoriosToolbox APK asset found in recent GitHub releases.")
+    }
+
+    suspend fun resolveToolboxApkAsset(
+        repoOwner: String = TOOLBOX_REPO_OWNER,
+        repoName: String = TOOLBOX_REPO_NAME,
+        preferredTag: String? = null
+    ): Pair<String, Asset> = withContext(Dispatchers.IO) {
+        val apiUrl = "https://api.github.com/repos/$repoOwner/$repoName/releases?per_page=15"
+        LogSink.d(TAG, "GitHub releases API: $apiUrl (preferredTag=${preferredTag ?: "any"})")
+        val body = httpGetText(apiUrl) { code ->
+            if (code == 404) error("Repository $repoOwner/$repoName not found or has no releases.")
+        }
+        val (tag, asset) = selectToolboxApkAssetFromReleasesJson(body, preferredTag)
+        LogSink.i(TAG, "resolved Toolbox APK · tag=$tag asset=${asset.name} (${asset.size}B)")
+        LogSink.d(TAG, "  url: ${asset.downloadUrl}")
+        tag to asset
+    }
+
+    suspend fun downloadToolboxApk(
+        ctx: Context,
+        preferredTag: String? = null,
+        repoOwner: String = TOOLBOX_REPO_OWNER,
+        repoName: String = TOOLBOX_REPO_NAME,
+        progress: (bytes: Long, total: Long) -> Unit = { _, _ -> }
+    ): Pair<Asset, File> {
+        val (_, asset) = resolveToolboxApkAsset(repoOwner, repoName, preferredTag)
+        val safeName = asset.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cacheKey = "toolbox_apk_${safeName}_${asset.size}"
+        val file = downloadAsset(ctx, asset.downloadUrl, cacheKey, "apk", progress)
+        try {
+            ZipFile(file).use { zf ->
+                require(zf.getEntry("AndroidManifest.xml") != null) {
+                    "Downloaded APK is missing AndroidManifest.xml: ${asset.name}"
+                }
+                val hasDex = zf.entries().asSequence().any { e ->
+                    Regex("""^classes\d*\.dex$""").matches(e.name)
+                }
+                require(hasDex) {
+                    "Downloaded APK is missing classes.dex: ${asset.name}"
+                }
+            }
+        } catch (t: Throwable) {
+            file.delete()
+            throw t
+        }
+        return asset to file
+    }
 
     /**
      * Auto-resolve asset từ GitHub release:

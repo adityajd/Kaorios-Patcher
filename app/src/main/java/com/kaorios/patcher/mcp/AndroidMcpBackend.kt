@@ -534,7 +534,12 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
         }.toString()
     }
 
-    override suspend fun buildOutput(workDir: String?, kind: String, exportDir: String?): String =
+    override suspend fun buildOutput(
+        workDir: String?,
+        kind: String,
+        exportDir: String?,
+        includeToolboxApk: Boolean
+    ): String =
         mutationMutex.withLock {
             val wd = resolveWorkDir(workDir)!!
             val roots = findDecompRoots(wd)
@@ -542,7 +547,13 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             val buildKind = runCatching { BuildUseCase.BuildKind.valueOf(kind.uppercase()) }
                 .getOrElse { throw IllegalArgumentException("Invalid build kind '$kind'. Use MODULE or JAR.") }
 
-            val res = BuildUseCase(ctx).invoke(wd, mode, buildKind, exportTreeUri = null)
+            val res = BuildUseCase(ctx).invoke(
+                workDir = wd,
+                mode = mode,
+                kind = buildKind,
+                exportTreeUri = null,
+                includeToolboxApk = includeToolboxApk
+            )
 
             val copiedPaths = mutableListOf<String>()
             if (!exportDir.isNullOrBlank()) {
@@ -564,6 +575,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
                 put("kind", res.kind.name)
                 put("compiledDex", res.compiledDex)
                 res.moduleTag?.let { put("moduleTag", it) }
+                res.toolboxApkName?.let { put("toolboxApk", it) }
                 putJsonArray("outputs") {
                     res.outputs.forEach { f ->
                         add(buildJsonObject {

@@ -128,6 +128,11 @@ fun SettingsScreen(onBack: () -> Unit) {
                 checked = snapshot.autoSave,
                 onChanged = { v -> scope.launch { EditorPrefs.update(ctx) { copy(autoSave = v) } } }
             )
+            SwitchRow(
+                label = stringResource(R.string.settings_include_toolbox_apk),
+                checked = snapshot.includeToolboxApk,
+                onChanged = { v -> scope.launch { EditorPrefs.update(ctx) { copy(includeToolboxApk = v) } } }
+            )
 
             Spacer(Modifier.size(16.dp))
             Text(

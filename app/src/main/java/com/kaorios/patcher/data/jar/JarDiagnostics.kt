@@ -130,6 +130,7 @@ object JarDiagnostics {
                             soReports += parseSoReport(name, method, entry.size, dataOffset, bytes)
                         }
                         name.endsWith(".jar", ignoreCase = true) ||
+                            name.endsWith(".apk", ignoreCase = true) ||
                             name.endsWith(".prop", ignoreCase = true) ||
                             name.endsWith(".sh", ignoreCase = true) ||
                             name.endsWith(".xml", ignoreCase = true) -> {

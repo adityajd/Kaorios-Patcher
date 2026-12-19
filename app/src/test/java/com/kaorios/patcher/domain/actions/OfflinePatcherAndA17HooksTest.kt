@@ -514,4 +514,139 @@ class OfflinePatcherAndA17HooksTest {
         assertTrue(rendered2.contains("if-eqz p0, :cond_kaorios"))
         assertTrue(rendered2.contains("KaoriosHook;->shouldHideDevStatus"))
     }
+
+    @Test
+    fun moduleTemplateContainsMandatoryPermissionsXmlAndPrivAppSetup() {
+        val tmplRoot = listOf(
+            File("src/main/assets/module-template"),
+            File("app/src/main/assets/module-template")
+        ).firstOrNull { it.isDirectory }
+        requireNotNull(tmplRoot) { "module-template asset directory not found" }
+
+        val xmlFile = File(tmplRoot, "system/etc/permissions/com.kousei.kaorios.xml")
+        assertTrue("Mandatory permissions XML must exist", xmlFile.isFile && xmlFile.length() > 100L)
+        val xmlText = xmlFile.readText(Charsets.UTF_8)
+        assertTrue(xmlText.contains("""<privapp-permissions package="com.kousei.kaorios">"""))
+
+        val customizeText = File(tmplRoot, "customize.sh").readText(Charsets.UTF_8)
+        assertTrue(customizeText.contains("system/etc/permissions"))
+        assertTrue(customizeText.contains("system/priv-app"))
+    }
+
+    @Test
+    fun writeModuleZipAlwaysIncludesXmlAndOptionallyBundlesToolboxApkAndLibs() {
+        val outDir = tmp.newFolder("module-apk-test")
+        val fakeJar = File(outDir, "framework.jar").apply { writeBytes("jar-bytes".toByteArray()) }
+        val xmlBytes = """<permissions><privapp-permissions package="com.kousei.kaorios"/></permissions>""".toByteArray()
+
+        // 1. Offline mode (no toolboxApk): XML mandatory, no priv-app/
+        val zipWithoutApk = File(outDir, "without-apk.zip")
+        BuildUseCase.writeModuleZip(
+            outZip = zipWithoutApk,
+            newJars = listOf(fakeJar),
+            tag = KaoriosPayloadAssets.OFFLINE_TAG,
+            readTemplateAsset = { name -> if (name.endsWith(".xml")) xmlBytes else "t:$name".toByteArray() },
+            readNativeLibAsset = { rel -> "so:$rel".toByteArray() },
+            toolboxApk = null
+        )
+        ZipFile(zipWithoutApk).use { zf ->
+            assertTrue(zf.getEntry("system/etc/permissions/com.kousei.kaorios.xml") != null)
+            assertTrue(zf.getEntry("system/priv-app/KaoriosToolbox/KaoriosToolbox.apk") == null)
+        }
+
+        // 2. With synthetic Toolbox APK containing manifest, dex, and arm64-v8a .so
+        val fakeApk = File(outDir, "KaoriosToolbox-test.apk")
+        val soBytes = ByteArray(128) { (it and 0x7F).toByte() }
+        java.util.zip.ZipOutputStream(fakeApk.outputStream()).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("AndroidManifest.xml"))
+            zos.write("manifest".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("classes.dex"))
+            zos.write("dex\n039\u0000".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("lib/arm64-v8a/libkaorios_toolbox.so"))
+            zos.write(soBytes)
+            zos.closeEntry()
+        }
+
+        val zipWithApk = File(outDir, "with-apk.zip")
+        BuildUseCase.writeModuleZip(
+            outZip = zipWithApk,
+            newJars = listOf(fakeJar),
+            tag = KaoriosPayloadAssets.OFFLINE_TAG,
+            readTemplateAsset = { name -> if (name.endsWith(".xml")) xmlBytes else "t:$name".toByteArray() },
+            readNativeLibAsset = { rel -> "so:$rel".toByteArray() },
+            toolboxApk = fakeApk
+        )
+        ZipFile(zipWithApk).use { zf ->
+            val xmlEntry = zf.getEntry("system/etc/permissions/com.kousei.kaorios.xml")
+            assertTrue(xmlEntry != null)
+            assertEquals(xmlBytes.toList(), zf.getInputStream(xmlEntry).readBytes().toList())
+
+            val apkEntry = zf.getEntry("system/priv-app/KaoriosToolbox/KaoriosToolbox.apk")
+            assertTrue(apkEntry != null)
+            assertEquals(fakeApk.readBytes().toList(), zf.getInputStream(apkEntry).readBytes().toList())
+
+            val soEntry = zf.getEntry("system/priv-app/KaoriosToolbox/lib/arm64/libkaorios_toolbox.so")
+            assertTrue(soEntry != null)
+            assertEquals(soBytes.toList(), zf.getInputStream(soEntry).readBytes().toList())
+        }
+
+        val report = com.kaorios.patcher.data.jar.JarDiagnostics.inspectArchive(zipWithApk, "module-with-apk")
+        val bundledSo = report.soEntries.firstOrNull {
+            it.name == "system/priv-app/KaoriosToolbox/lib/arm64/libkaorios_toolbox.so"
+        }
+        assertTrue("Bundled priv-app .so must be 16KB aligned", bundledSo != null && bundledSo.mod16384 == 0)
+        assertTrue(report.otherEntries.any { it.name == "system/priv-app/KaoriosToolbox/KaoriosToolbox.apk" })
+    }
+
+    @Test
+    fun selectToolboxApkAssetMatchesPreReleaseAndExcludesFrameworkOrPatcher() {
+        val releasesJson = """
+            [
+              {
+                "tag_name": "2.0.6.5-draft",
+                "draft": true,
+                "assets": [
+                  {"name": "KaoriosToolbox-2.0.6.5-release.apk", "browser_download_url": "https://example.invalid/draft.apk", "size": 100}
+                ]
+              },
+              {
+                "tag_name": "2.0.6.4",
+                "prerelease": true,
+                "draft": false,
+                "assets": [
+                  {"name": "KaoriosFramework-2.0.6.4-gcbaf2e0-release.apk", "browser_download_url": "https://example.invalid/fw.apk", "size": 1453443},
+                  {"name": "KaoriosPatcher-2.0.6.4-release.apk", "browser_download_url": "https://example.invalid/patcher.apk", "size": 19000000},
+                  {"name": "KaoriosToolbox-2.0.6.4-g1b29837-unsigned.apk", "browser_download_url": "https://example.invalid/unsigned.apk", "size": 10120000},
+                  {"name": "KaoriosToolbox-2.0.6.4-g1b29837-release.apk", "browser_download_url": "https://example.invalid/tb.apk", "size": 10129874}
+                ]
+              },
+              {
+                "tag_name": "v2.0.6.2",
+                "prerelease": false,
+                "draft": false,
+                "assets": [
+                  {"name": "KaoriosToolbox-2.0.6.2-release.apk", "browser_download_url": "https://example.invalid/old.apk", "size": 9000000}
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        // Leading 'v' matches tag '2.0.6.4' (pre-release) and picks signed release over unsigned/framework/patcher
+        val (tag1, asset1) = DexDownloader.selectToolboxApkAssetFromReleasesJson(releasesJson, preferredTag = "v2.0.6.4")
+        assertEquals("2.0.6.4", tag1)
+        assertEquals("KaoriosToolbox-2.0.6.4-g1b29837-release.apk", asset1.name)
+        assertEquals(10129874L, asset1.size)
+
+        // Unknown preferred tag falls back to newest non-draft release with Toolbox APK
+        val (tag2, asset2) = DexDownloader.selectToolboxApkAssetFromReleasesJson(releasesJson, preferredTag = "v9.9.9.9")
+        assertEquals("2.0.6.4", tag2)
+        assertEquals("KaoriosToolbox-2.0.6.4-g1b29837-release.apk", asset2.name)
+
+        // Matching older tag picks that release
+        val (tag3, asset3) = DexDownloader.selectToolboxApkAssetFromReleasesJson(releasesJson, preferredTag = "v2.0.6.2")
+        assertEquals("v2.0.6.2", tag3)
+        assertEquals("KaoriosToolbox-2.0.6.2-release.apk", asset3.name)
+    }
 }

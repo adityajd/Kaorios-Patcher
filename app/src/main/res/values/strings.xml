@@ -67,7 +67,9 @@
     <string name="browser_exit_confirm_body">The workspace will be kept until you start a new session.</string>
     <string name="browser_build_dialog_kaorios_title">How to build?</string>
     <string name="browser_build_desc_jar">Build jar: compile dex with value=1 and package framework.jar / services.jar.</string>
-    <string name="browser_build_desc_module">Build module: Build module.zip</string>
+    <string name="browser_build_desc_module">Build module: Magisk/KernelSU zip (always includes permissions XML).</string>
+    <string name="browser_build_include_toolbox_apk">Include KaoriosToolbox APK</string>
+    <string name="browser_build_include_toolbox_apk_hint">Downloads latest APK from hzzmonetvn/Kaorios-Toolbox releases into system/priv-app/KaoriosToolbox/. Permissions XML is always included.</string>
     <string name="browser_build_jar_button">Build jar</string>
     <string name="browser_build_module_button">Build module</string>
     <string name="browser_build_dialog_title_jar">Build jar</string>
@@ -216,6 +218,7 @@
     <string name="settings_tab_indent">Use Tab instead of space for indent</string>
     <string name="settings_section_behavior">Behavior</string>
     <string name="settings_auto_save">Auto-save on screen exit</string>
+    <string name="settings_include_toolbox_apk">Download &amp; bundle KaoriosToolbox APK in module zip</string>
     <string name="settings_section_theme">Theme</string>
     <string name="settings_theme_system">System</string>
     <string name="settings_theme_dark">Dark</string>
@@ -237,6 +240,9 @@
     <string name="build_progress_logical_fmt">Building %1$s</string>
     <string name="build_progress_pack_jar_fmt">Packing %1$s.jar</string>
     <string name="build_progress_write_module_zip">Creating module zip…</string>
+    <string name="build_progress_download_toolbox_apk">Downloading KaoriosToolbox APK from GitHub…</string>
+    <string name="build_progress_download_toolbox_apk_fmt">Downloading KaoriosToolbox APK (%1$s / %2$s MB)…</string>
+    <string name="build_toolbox_apk_download_failed_fmt">Failed to download KaoriosToolbox APK: %1$s. Retry or uncheck the Toolbox APK option to build offline.</string>
     <string name="build_progress_resolve_module_tag">Resolving module tag from ActionState…</string>
     <string name="build_progress_export_storage">Exporting to user storage</string>
     <string name="build_progress_compile_dex_fmt">Compiling %1$s (v%2$d)</string>

@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -133,6 +134,7 @@ fun FileBrowserScreen(
     val editorPrefs by EditorPrefs.flow(ctx).collectAsState(initial = EditorPrefs.Snapshot())
 
     var pendingBuildKind by remember { mutableStateOf<BuildUseCase.BuildKind?>(null) }
+    var pendingIncludeToolboxApk by remember { mutableStateOf(false) }
 
     val actionState by vm.actionState.collectAsStateWithLifecycle()
     val tagInput by vm.tagInput.collectAsStateWithLifecycle()
@@ -175,7 +177,9 @@ fun FileBrowserScreen(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         val kind = pendingBuildKind ?: BuildUseCase.BuildKind.JAR
+        val includeApk = pendingIncludeToolboxApk
         pendingBuildKind = null
+        pendingIncludeToolboxApk = false
         if (uri != null) {
             runCatching {
                 ctx.contentResolver.takePersistableUriPermission(
@@ -184,7 +188,7 @@ fun FileBrowserScreen(
                         android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             }
-            vm.build(uri, kind)
+            vm.build(uri, kind, includeApk)
         }
         // Cancel folder picker → không làm gì, ở lại màn hình hiện tại
     }
@@ -449,12 +453,47 @@ fun FileBrowserScreen(
                             stringResource(R.string.browser_build_desc_module),
                             style = MaterialTheme.typography.bodySmall
                         )
+                        Spacer(Modifier.size(12.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val next = !editorPrefs.includeToolboxApk
+                                    scope.launch {
+                                        EditorPrefs.update(ctx) { copy(includeToolboxApk = next) }
+                                    }
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Checkbox(
+                                checked = editorPrefs.includeToolboxApk,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        EditorPrefs.update(ctx) { copy(includeToolboxApk = checked) }
+                                    }
+                                }
+                            )
+                            Column(Modifier.weight(1f).padding(start = 4.dp, top = 8.dp)) {
+                                Text(
+                                    stringResource(R.string.browser_build_include_toolbox_apk),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    stringResource(R.string.browser_build_include_toolbox_apk_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {
                     TextButton(onClick = {
                         showBuildDialog = false
                         pendingBuildKind = BuildUseCase.BuildKind.MODULE
+                        pendingIncludeToolboxApk = editorPrefs.includeToolboxApk
                         treePicker.launch(null)
                     }) { Text(stringResource(R.string.browser_build_module_button)) }
                 },
@@ -463,6 +502,7 @@ fun FileBrowserScreen(
                         TextButton(onClick = {
                             showBuildDialog = false
                             pendingBuildKind = BuildUseCase.BuildKind.JAR
+                            pendingIncludeToolboxApk = false
                             treePicker.launch(null)
                         }) { Text(stringResource(R.string.browser_build_jar_button)) }
                         TextButton(onClick = { showBuildDialog = false }) {

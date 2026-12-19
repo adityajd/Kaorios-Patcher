@@ -47,6 +47,10 @@ fi
 if [ -d "$MODPATH/system/lib" ]; then
   set_perm_recursive "$MODPATH/system/lib" 0 0 0755 0644
 fi
+if [ -d "$MODPATH/system/priv-app" ]; then
+  set_perm_recursive "$MODPATH/system/priv-app" 0 0 0755 0644
+  ui_print "✅ KaoriosToolbox priv-app installed."
+fi
 
 if [ -f "$LIBKAORI_64" ] || [ -f "$LIBKAORI_32" ]; then
   ui_print "✅ Native PIF libraries installed."

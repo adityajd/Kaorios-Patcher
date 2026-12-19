@@ -27,6 +27,7 @@ object EditorPrefs {
     private val KEY_MCP_LAN = booleanPreferencesKey("mcp_lan")
     private val KEY_MCP_TOKEN = stringPreferencesKey("mcp_token")
     private val KEY_LOG_PASTE_PROVIDER = stringPreferencesKey("log_paste_provider")
+    private val KEY_INCLUDE_TOOLBOX_APK = booleanPreferencesKey("include_toolbox_apk")
 
     data class Snapshot(
         val fontSize: Float = 14f,
@@ -39,7 +40,8 @@ object EditorPrefs {
         val mcpPort: Int = 8765,
         val mcpLanAccess: Boolean = false,
         val mcpToken: String = "",
-        val logPasteProvider: String = "auto" // "auto" | "nullpaste" | "pasteguru"
+        val logPasteProvider: String = "auto", // "auto" | "nullpaste" | "pasteguru"
+        val includeToolboxApk: Boolean = true
     )
 
     fun flow(ctx: Context): Flow<Snapshot> = ctx.editorDataStore.data.map { p ->
@@ -54,7 +56,8 @@ object EditorPrefs {
             mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
             mcpLanAccess = p[KEY_MCP_LAN] ?: false,
             mcpToken = p[KEY_MCP_TOKEN] ?: "",
-            logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto"
+            logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto",
+            includeToolboxApk = p[KEY_INCLUDE_TOOLBOX_APK] ?: true
         )
     }
 
@@ -71,7 +74,8 @@ object EditorPrefs {
                 mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
                 mcpLanAccess = p[KEY_MCP_LAN] ?: false,
                 mcpToken = p[KEY_MCP_TOKEN] ?: "",
-                logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto"
+                logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto",
+                includeToolboxApk = p[KEY_INCLUDE_TOOLBOX_APK] ?: true
             )
             val next = current.mutator()
             p[KEY_FONT_SIZE] = next.fontSize
@@ -85,6 +89,7 @@ object EditorPrefs {
             p[KEY_MCP_LAN] = next.mcpLanAccess
             p[KEY_MCP_TOKEN] = next.mcpToken
             p[KEY_LOG_PASTE_PROVIDER] = next.logPasteProvider
+            p[KEY_INCLUDE_TOOLBOX_APK] = next.includeToolboxApk
         }
     }
 }

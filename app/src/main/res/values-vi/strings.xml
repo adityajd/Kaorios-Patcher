@@ -64,7 +64,9 @@
     <string name="browser_exit_confirm_body">Thư mục làm việc sẽ được giữ đến khi bạn bắt đầu phiên mới.</string>
     <string name="browser_build_dialog_kaorios_title">Chọn kiểu Build</string>
     <string name="browser_build_desc_jar">Build jar: đóng gói framework.jar / services.jar.</string>
-    <string name="browser_build_desc_module">Build module: Build module.zip</string>
+    <string name="browser_build_desc_module">Build module: file zip Magisk/KernelSU (luôn kèm XML permission).</string>
+    <string name="browser_build_include_toolbox_apk">Tải &amp; kèm APK KaoriosToolbox</string>
+    <string name="browser_build_include_toolbox_apk_hint">Tải bản mới nhất từ GitHub hzzmonetvn/Kaorios-Toolbox vào system/priv-app/KaoriosToolbox/. XML permission luôn có sẵn.</string>
     <string name="browser_build_jar_button">Build jar</string>
     <string name="browser_build_module_button">Build module</string>
     <string name="browser_build_dialog_title_jar">Build jar</string>
@@ -211,6 +213,7 @@
     <string name="settings_tab_indent">Dùng Tab thay cho space khi indent</string>
     <string name="settings_section_behavior">Hành vi</string>
     <string name="settings_auto_save">Auto-save khi rời màn hình</string>
+    <string name="settings_include_toolbox_apk">Tải &amp; kèm APK KaoriosToolbox khi xuất module</string>
     <string name="settings_section_theme">Giao diện</string>
     <string name="settings_theme_system">Hệ thống</string>
     <string name="settings_theme_dark">Tối</string>
@@ -232,6 +235,9 @@
     <string name="build_progress_logical_fmt">Build %1$s</string>
     <string name="build_progress_pack_jar_fmt">Đóng gói %1$s.jar</string>
     <string name="build_progress_write_module_zip">Đang tạo module zip…</string>
+    <string name="build_progress_download_toolbox_apk">Đang tải APK KaoriosToolbox từ GitHub…</string>
+    <string name="build_progress_download_toolbox_apk_fmt">Đang tải APK KaoriosToolbox (%1$s / %2$s MB)…</string>
+    <string name="build_toolbox_apk_download_failed_fmt">Tải APK KaoriosToolbox thất bại: %1$s. Thử lại hoặc bỏ chọn để xuất module offline.</string>
     <string name="build_progress_resolve_module_tag">Xác định tag module từ ActionState…</string>
     <string name="build_progress_export_storage">Export ra bộ nhớ người dùng</string>
     <string name="build_progress_compile_dex_fmt">Compile %1$s (v%2$d)</string>
