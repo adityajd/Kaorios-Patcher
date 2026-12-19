@@ -15,7 +15,7 @@ import java.io.FileOutputStream
 object KaoriosPayloadAssets {
 
     const val OFFLINE_TAG = "v2.0.6.4"
-    const val OFFLINE_FRAMEWORK_COMMIT = "bd3f24d"
+    const val OFFLINE_FRAMEWORK_COMMIT = "cbaf2e0"
     const val DEX_ASSET_PATH = "kaorios-payload/classes.dex"
 
     val NATIVE_LIB_RELATIVE_PATHS = listOf(

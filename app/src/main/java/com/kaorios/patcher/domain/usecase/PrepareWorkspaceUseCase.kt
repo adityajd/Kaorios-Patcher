@@ -6,6 +6,7 @@ import com.kaorios.patcher.data.dex.Baksmali
 import com.kaorios.patcher.data.dex.DexIo
 import com.kaorios.patcher.data.dex.DexRedivision
 import com.kaorios.patcher.data.jar.JarArchiver
+import com.kaorios.patcher.data.jar.JarDiagnostics
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.R
@@ -61,6 +62,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
         val workDir = Workspace.newSessionDir(ctx, input.mode)
         LogSink.section("Prepare", "new workspace")
         LogSink.detail("Prepare", workDir.absolutePath)
+        LogSink.logDeviceEnvironment(ctx)
 
         val slots = mutableListOf<JarSlot>()
         val totalJars = input.inputs.size
@@ -70,7 +72,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
             when (val src = jin.source) {
                 is Input.Source.Saf -> {
                     FileIo.copyUriToFile(ctx.contentResolver, src.uri, jarCopy)
-                    LogSink.detail("Prepare", "${jin.logicalName}.jar ← SAF")
+                    LogSink.detail("Prepare", "${jin.logicalName}.jar ← SAF (${jin.displayName}, ${jarCopy.length()}B)")
                     LogSink.d("Prepare", "  ${src.uri}")
                 }
                 is Input.Source.FilePath -> {
@@ -81,9 +83,13 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
                     srcFile.inputStream().use { ins ->
                         jarCopy.outputStream().use { out -> FileIo.copy(ins, out) }
                     }
-                    LogSink.detail("Prepare", "${jin.logicalName}.jar ← ${srcFile.absolutePath}")
+                    LogSink.detail("Prepare", "${jin.logicalName}.jar ← ${srcFile.absolutePath} (${jarCopy.length()}B)")
                 }
             }
+            JarDiagnostics.logInspection(
+                "Prepare",
+                JarDiagnostics.inspectArchive(jarCopy, "${jin.logicalName} input")
+            )
 
             val jarDecompDir = Workspace.jarDecompDir(workDir, jin.logicalName)
             val dexDecompDir = Workspace.dexDecompDir(workDir, jin.logicalName)

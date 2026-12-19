@@ -2,7 +2,12 @@ package com.kaorios.patcher.data.log
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
+import com.kaorios.patcher.BuildConfig
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,11 +18,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Bộ sink log đơn giản: tất cả message của app (edit smali, build, error…) đều append vào buffer.
- * Người dùng nhấn nút "Lưu log" sẽ gọi [export] để ghi vào URI do SAF trả về.
+ * Simple in-memory log sink: every patcher event (smali edits, jar inspection, build, errors)
+ * is appended to the ring buffer and forwarded to logcat.
  */
 object LogSink {
     private const val TAG_ROOT = "KaoriosPatcher"
+    private const val MAX_UI_LINES = 5000
     private val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val buffer = StringBuilder()
     private val _lines = MutableStateFlow<List<String>>(emptyList())
@@ -29,6 +35,30 @@ object LogSink {
         if (initialized) return
         initialized = true
         i("LogSink", "Log buffer initialised — pkg=${context.packageName}")
+        logDeviceEnvironment(context)
+    }
+
+    /** Logs app version, device identity, Android/OS build, kernel, ABIs, page size, and heap limits. */
+    fun logDeviceEnvironment(context: Context) {
+        runCatching {
+            val pageSize = runCatching { Os.sysconf(OsConstants._SC_PAGESIZE) }.getOrDefault(-1L)
+            val rt = Runtime.getRuntime()
+            val maxMb = rt.maxMemory() / (1024L * 1024L)
+            val freeMb = (rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())) / (1024L * 1024L)
+            val patch = runCatching { Build.VERSION.SECURITY_PATCH }.getOrDefault("?")
+            val abis = runCatching { Build.SUPPORTED_ABIS.joinToString(",") }.getOrDefault("?")
+            val kernel = System.getProperty("os.version") ?: "?"
+            section("Env", "device & patcher environment")
+            detail("Env", "app=${context.packageName} version=${BuildConfig.VERSION_NAME} code=${BuildConfig.VERSION_CODE} payload=${KaoriosPayloadAssets.OFFLINE_TAG} (fw=${KaoriosPayloadAssets.OFFLINE_FRAMEWORK_COMMIT})")
+            detail("Env", "device=${Build.MANUFACTURER} ${Build.MODEL} brand=${Build.BRAND} codename=${Build.DEVICE} product=${Build.PRODUCT} hw=${Build.HARDWARE} board=${Build.BOARD}")
+            detail("Env", "android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT} patch=$patch type=${Build.TYPE} tags=${Build.TAGS}")
+            detail("Env", "display=${Build.DISPLAY}")
+            detail("Env", "fingerprint=${Build.FINGERPRINT}")
+            detail("Env", "kernel=$kernel abis=[$abis] pageSize=${pageSize}B cpus=${rt.availableProcessors()} heapFree=${freeMb}MB/${maxMb}MB locale=${Locale.getDefault()}")
+            if (pageSize >= 16384L) {
+                w("Env", "16KB page-size kernel detected — verify every embedded .so has PT_LOAD p_align >= 16384!")
+            }
+        }
     }
 
     @Synchronized
@@ -46,7 +76,7 @@ object LogSink {
         }
         buffer.append(line).append('\n')
         val snapshot = _lines.value
-        val newList = if (snapshot.size > 2000) snapshot.drop(500) + line else snapshot + line
+        val newList = if (snapshot.size > MAX_UI_LINES) snapshot.drop(500) + line else snapshot + line
         _lines.value = newList
         runCatching {
             when (level) {

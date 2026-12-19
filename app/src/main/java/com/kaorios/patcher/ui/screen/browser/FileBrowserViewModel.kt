@@ -582,7 +582,11 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                         r.moduleTag ?: app.getString(R.string.label_latest)
                     )
                 }
-                LogSink.i("Browser", msg)
+                val logMsg = when (r.kind) {
+                    BuildUseCase.BuildKind.JAR -> "JAR build complete: ${r.compiledDex} dex, ${r.outputs.size} jar file(s)"
+                    BuildUseCase.BuildKind.MODULE -> "Module build complete: ${r.compiledDex} dex, module tag ${r.moduleTag ?: "latest"}"
+                }
+                LogSink.i("Browser", logMsg)
                 _state.value = _state.value.copy(building = false, buildDone = msg, buildError = null)
             }.onFailure { t ->
                 LogSink.e("Browser", "Build failed", t)

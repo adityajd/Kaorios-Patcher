@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.kaorios.patcher.data.dex.Smali
 import com.kaorios.patcher.data.jar.JarArchiver
+import com.kaorios.patcher.data.jar.JarDiagnostics
 import com.kaorios.patcher.data.jar.ZipStored
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
@@ -151,6 +152,10 @@ class BuildUseCase(private val ctx: Context) {
             progress(ctx.getString(R.string.build_progress_pack_jar_fmt, logicalName))
             val entries = JarArchiver.pack(jarDecompDir, outJar)
             LogSink.detail("Build", "pack jar · ${outJar.name} (${outJar.length()}B, $entries entries)")
+            JarDiagnostics.logInspection(
+                "Build",
+                JarDiagnostics.inspectArchive(outJar, "$logicalName output")
+            )
             producedJars.add(outJar)
         }
 
@@ -171,6 +176,10 @@ class BuildUseCase(private val ctx: Context) {
             progress(ctx.getString(R.string.build_progress_write_module_zip))
             val outZip = buildModuleZip(outputsDir, producedJars, tag)
             LogSink.detail("Build", "module zip · ${outZip.name} (${outZip.length()}B)")
+            JarDiagnostics.logInspection(
+                "Build",
+                JarDiagnostics.inspectArchive(outZip, "module zip")
+            )
             finalOutputs = listOf(outZip)
             moduleTag = tag
         }
@@ -222,7 +231,8 @@ class BuildUseCase(private val ctx: Context) {
             LogSink.w("Build", "dex_edited.json empty · ${dexDecompDir.name}"); return 0
         }
         val toBuild = map.filterValues { it.value == 1 }
-        LogSink.detail("Build", "compile queue · ${toBuild.size} dex: ${toBuild.keys.joinToString()}")
+        val kept = map.filterValues { it.value != 1 }
+        LogSink.detail("Build", "dex_edited · compile=${toBuild.size} [${toBuild.entries.joinToString { "${it.key}:v${it.value.version}" }}] keep=${kept.size} [${kept.keys.joinToString()}]")
 
         // Remove stale .dex files from jar_decomp whose smali dir no longer exists or is absent from dex_edited.
         staleDexFilesToRemove(dexDecompDir, jarDecompDir, map).forEach {

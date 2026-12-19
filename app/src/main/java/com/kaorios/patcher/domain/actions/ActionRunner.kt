@@ -116,15 +116,33 @@ class ActionRunner(
                     continue
                 }
                 progress("[${script.id}] patch ${op.key}")
+                val opStart = System.currentTimeMillis()
+                val beforeBytes = snap.snapFile.readBytes()
                 try {
                     val applied = applyOp(op, snap.snapFile)
+                    val dt = System.currentTimeMillis() - opStart
                     if (applied) {
-                        LogSink.detail("Actions", "patch OK · ${op.key}")
+                        val afterText = snap.snapFile.readText()
+                        val afterSize = afterText.toByteArray(Charsets.UTF_8).size
+                        val delta = afterSize - beforeBytes.size
+                        val state = if (delta == 0 && afterText.toByteArray(Charsets.UTF_8).contentEquals(beforeBytes)) {
+                            "UNCHANGED"
+                        } else {
+                            "MODIFIED"
+                        }
+                        val khCount = countOccurrences(afterText, "KaoriosHook")
+                        val ntCount = countOccurrences(afterText, "NTHooks")
+                        val ntNote = if (ntCount > 0) " NTHooks=$ntCount!" else ""
+                        LogSink.detail(
+                            "Actions",
+                            "patch OK ($state) · ${op.key} file=${snap.relPath} delta=${if (delta >= 0) "+$delta" else "$delta"}B KaoriosHook=$khCount$ntNote (${dt}ms)"
+                        )
                     } else {
-                        LogSink.d("Actions", "patch SKIP · ${op.key} (optional method missing)")
+                        LogSink.d("Actions", "patch SKIP · ${op.key} (optional method missing, ${dt}ms)")
                     }
                 } catch (t: Throwable) {
-                    LogSink.e("Actions", "patch FAIL · ${op.key}: ${t.message}", t)
+                    val dt = System.currentTimeMillis() - opStart
+                    LogSink.e("Actions", "patch FAIL · ${op.key} class=${op.classDescriptor} sig=${op.methodSignature} file=${snap.relPath} (${dt}ms): ${t.message}", t)
                     entry[op.key] = 1
                 }
             }
@@ -176,18 +194,26 @@ class ActionRunner(
                 DexEditedStore.setEditedFlag(root, dexName, 1)
             }
             val dirtySummary = touchedDex.joinToString { "${it.first.name}/${it.second}" }
+            val modifiedNames = seenTargets.filter { f ->
+                snapshotMap.values.firstOrNull { it.originalFile == f }
+                    ?.let { !it.originalBytes.contentEquals(f.readBytes()) } == true
+            }.joinToString { it.relativeTo(workDir).path.replace('\\', '/') }
             LogSink.detail("Actions", "commit · $modifiedFiles file(s) modified → mark dirty: $dirtySummary")
+            if (modifiedNames.isNotEmpty()) {
+                LogSink.d("Actions", "  modified files: $modifiedNames")
+            }
             FileIo.deleteRecursively(snapshotDir)
 
             // afterCommit: chạy các bước post-process (download, xóa folder theo tên, ...).
             // Lỗi trong đây không rollback (file gốc đã replace) — chỉ mark ok = false + ghi error.
             try {
+                val acStart = System.currentTimeMillis()
                 LogSink.section("Actions", "${script.id} · afterCommit")
                 script.afterCommit(ctx, workDir, roots) { stage ->
                     LogSink.detail("Actions", stage)
                     progress("[${script.id}] $stage")
                 }
-                LogSink.section("Actions", "${script.id} · done")
+                LogSink.section("Actions", "${script.id} · done (${System.currentTimeMillis() - acStart}ms)")
                 RunResult(script.id, ok = true, entries = entry)
             } catch (t: Throwable) {
                 LogSink.e("Actions", "afterCommit FAILED · ${script.id}", t)
@@ -199,6 +225,17 @@ class ActionRunner(
                 )
             }
         }
+
+    private fun countOccurrences(haystack: String, needle: String): Int {
+        var count = 0
+        var idx = 0
+        while (true) {
+            val found = haystack.indexOf(needle, idx)
+            if (found < 0) return count
+            count++
+            idx = found + needle.length
+        }
+    }
 
     private fun applyOp(op: ScriptOp, snapshotFile: File): Boolean {
         if (op.fileTransform != null) {
