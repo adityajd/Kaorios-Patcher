@@ -32,7 +32,7 @@ object KeyStoreSecurityLevelPatch {
         val nl = if ("\r\n" in text) "\r\n" else "\n"
 
         if ("mSecurityLevelInt:I" !in text) {
-            val fieldDecl = ".field private blacklist mSecurityLevelInt:I$nl"
+            val fieldDecl = ".field private mSecurityLevelInt:I$nl"
             val mPos = Regex("(?m)^(?:# (?:direct|virtual|instance) methods|\\.method\\b)").find(text)
             val insertAt = mPos?.range?.first ?: text.length
             text = text.substring(0, insertAt) + fieldDecl + nl + text.substring(insertAt)
@@ -76,7 +76,7 @@ object KeyStoreSecurityLevelPatch {
         }
 
         if ("setSecurityLevelInt(I)V" !in text) {
-            val setter = "$nl.method public blacklist setSecurityLevelInt(I)V$nl" +
+            val setter = "$nl.method public setSecurityLevelInt(I)V$nl" +
                 "    .locals 0$nl$nl" +
                 "    iput p1, p0, $KSL_CLASS_DESC->mSecurityLevelInt:I$nl" +
                 "    return-void$nl" +

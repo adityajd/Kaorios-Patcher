@@ -100,6 +100,8 @@ class OfflinePatcherAndA17HooksTest {
         val r1 = TargetPatcher.apply("KeyStoreSecurityLevel.smali", kslSmali)
         assertEquals(r1.error, TargetStatus.PATCHED, r1.status)
         assertTrue(r1.content.contains("mSecurityLevelInt:I"))
+        assertTrue(r1.content.contains(".method public setSecurityLevelInt(I)V"))
+        assertFalse(r1.content.contains("blacklist setSecurityLevelInt"))
         assertTrue(r1.content.contains("KaoriosHook;->maybeGenerateKey"))
         assertTrue(r1.content.contains("KaoriosHook;->postGenerateKey"))
 
