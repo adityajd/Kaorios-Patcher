@@ -38,6 +38,9 @@ ui_print "✅ framework.jar is valid."
 if [ -d "$MODPATH/system/framework" ]; then
   set_perm_recursive "$MODPATH/system/framework" 0 0 0755 0644
 fi
+if [ -d "$MODPATH/system/etc/permissions" ]; then
+  set_perm_recursive "$MODPATH/system/etc/permissions" 0 0 0755 0644
+fi
 if [ -d "$MODPATH/system/lib64" ]; then
   set_perm_recursive "$MODPATH/system/lib64" 0 0 0755 0644
 fi

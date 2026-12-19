@@ -92,7 +92,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
             JarArchiver.extract(jarCopy, jarDecompDir)
 
             val dexFiles = findDexFiles(jarDecompDir)
-            LogSink.detail("Prepare", "${jin.logicalName}: ${dexFiles.size} dex trong jar")
+            LogSink.detail("Prepare", "${jin.logicalName}: ${dexFiles.size} dex in jar")
 
             when (input.mode) {
                 // DEX_REDIVISION: decompile bình thường, không redivide ở đây.

@@ -473,4 +473,45 @@ class OfflinePatcherAndA17HooksTest {
         ).map { it.script.id }
         assertEquals(listOf("remove_hooks", "dex_redivision", "update_kaorios_dex"), updateOrder)
     }
+
+    @Test
+    fun hideDevOptionsGuardsNullResolverAndHandlesMultiAndMissingAnnotations() {
+        val multiAnnMethod = """
+            .method public static getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I
+                .registers 3
+                .annotation runtime Landroid/compat/annotation/UnsupportedAppUsage;
+                .end annotation
+                .annotation build Landroid/annotation/SystemApi;
+                .end annotation
+                const/4 v0, 0x0
+                return v0
+            .end method
+        """.trimIndent().lines()
+        val m1 = SmaliEngine.MutableMethod(multiAnnMethod.first(), multiAnnMethod.drop(1).dropLast(1).toMutableList())
+        val op = HideDevOptionsScript.operations.first { it.key == "framework/Settings.Secure.getInt_ContentResolver_String" }
+        op.transform.invoke(m1)
+        val rendered1 = m1.render()
+        assertTrue(rendered1.contains("if-eqz p0, :cond_kaorios"))
+        val secondAnnEnd = rendered1.indexOf(".end annotation", rendered1.indexOf(".end annotation") + 1)
+        val hookStart = rendered1.indexOf("#Start KaoriosHook")
+        assertTrue("Hook must be inserted after the last preamble annotation", hookStart > secondAnnEnd)
+
+        // Idempotent re-run
+        op.transform.invoke(m1)
+        assertEquals(rendered1, m1.render())
+
+        // No annotation at all (AOSP/custom ROM variant)
+        val noAnnMethod = """
+            .method public static getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I
+                .registers 2
+                const/4 v0, 0x0
+                return v0
+            .end method
+        """.trimIndent().lines()
+        val m2 = SmaliEngine.MutableMethod(noAnnMethod.first(), noAnnMethod.drop(1).dropLast(1).toMutableList())
+        op.transform.invoke(m2)
+        val rendered2 = m2.render()
+        assertTrue(rendered2.contains("if-eqz p0, :cond_kaorios"))
+        assertTrue(rendered2.contains("KaoriosHook;->shouldHideDevStatus"))
+    }
 }

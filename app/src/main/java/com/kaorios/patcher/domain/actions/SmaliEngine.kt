@@ -298,12 +298,50 @@ object SmaliEngine {
         }
     }
 
-    /** Chèn khối sau dòng `.end annotation`. */
+    /**
+     * Insert a hook block after the method preamble (`.registers`/`.locals`, `.param`, and any
+     * leading `.annotation ... .end annotation` blocks). Falls back to right after
+     * `.registers`/`.locals` when a ROM omits method annotations.
+     */
     fun insertAfterEndAnnotation(method: MutableMethod, block: String) {
-        val idx = method.body.indexOfFirst { it.trim() == ".end annotation" }
-        if (idx < 0) error("`.end annotation` not found in method ${methodName(method)}")
+        require(method.body.count { it.trim() == "#Start KaoriosHook" } == 0) {
+            "Duplicate KaoriosHook block in ${methodName(method)}"
+        }
+        var regIdx = -1
+        var lastEndAnnIdx = -1
+        var annDepth = 0
+        for (i in method.body.indices) {
+            val t = method.body[i].trim()
+            if (t.isEmpty()) continue
+            if (annDepth > 0) {
+                when {
+                    t.startsWith(".annotation ") -> annDepth++
+                    t == ".end annotation" -> {
+                        annDepth--
+                        if (annDepth == 0) lastEndAnnIdx = i
+                    }
+                    t == ".end param" -> {
+                        // param annotations appear inside .param blocks
+                    }
+                }
+                continue
+            }
+            when {
+                t.startsWith(".registers ") || t.startsWith(".locals ") -> if (regIdx < 0) regIdx = i
+                t.startsWith(".param ") || t == ".end param" || t.startsWith(".prologue") -> Unit
+                t.startsWith(".annotation ") -> annDepth++
+                t.startsWith(".subannotation ") -> annDepth++
+                t.startsWith(".line ") || t.startsWith("#") -> Unit
+                else -> break
+            }
+        }
+        val insertAfter = when {
+            lastEndAnnIdx >= 0 -> lastEndAnnIdx
+            regIdx >= 0 -> regIdx
+            else -> error("`.end annotation` or `.registers`/`.locals` not found in method ${methodName(method)}")
+        }
         ensureEntryLocals(method, block)
-        method.body.addAll(idx + 1, wrapHookBlock(block))
+        method.body.addAll(insertAfter + 1, wrapHookBlock(block))
     }
 
     /** Chèn khối sau dòng chứa [containsText]. */

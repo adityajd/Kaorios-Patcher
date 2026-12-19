@@ -59,6 +59,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -85,6 +87,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -111,6 +115,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -137,6 +143,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -176,6 +184,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -192,7 +202,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         ScriptOp(
@@ -202,6 +212,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -228,6 +240,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -244,7 +258,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         ScriptOp(
@@ -254,6 +268,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -280,6 +296,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -306,6 +324,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -333,6 +353,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -349,7 +371,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         ScriptOp(
@@ -359,6 +381,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -385,6 +409,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -401,7 +427,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         ScriptOp(
@@ -411,6 +437,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -437,6 +465,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
@@ -463,6 +493,8 @@ object HideDevOptionsScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             val block = """
+                if-eqz p0, :cond_kaorios
+
                 invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
 
                 move-result-object v0
