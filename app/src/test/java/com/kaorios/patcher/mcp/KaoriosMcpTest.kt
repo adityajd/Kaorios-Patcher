@@ -16,7 +16,7 @@ import java.net.URL
 class KaoriosMcpTest {
 
     private class FakeBackend : McpBackend {
-        override suspend fun patcherStatus(workDir: String?) = """{"offlinePayloadTag":"v2.0.6.3"}"""
+        override suspend fun patcherStatus(workDir: String?) = """{"offlinePayloadTag":"v2.0.6.4"}"""
         override suspend fun getPatchSkill(workDir: String?) = "# Kaorios Patcher Skill\nAsk Android, ROM, old hooks, patches."
         override suspend fun getScriptsCatalog() = """{"scripts":[{"id":"kaoriostoolbox_206"}]}"""
         override suspend fun listSystemJars() = """{"readable":true,"jars":[{"name":"framework.jar"}]}"""
@@ -89,6 +89,7 @@ class KaoriosMcpTest {
             assertEquals(200, health.responseCode)
             val healthBody = health.inputStream.bufferedReader().readText()
             assertTrue(healthBody.contains("kaorios-patcher-mcp"))
+            assertTrue(healthBody.contains("2.0.6.4-offline"))
 
             val skillHttp = (URL("http://127.0.0.1:$boundPort/skill").openConnection() as HttpURLConnection).apply {
                 setRequestProperty("Authorization", "Bearer secret-token")
@@ -113,7 +114,7 @@ class KaoriosMcpTest {
             }
             assertEquals(200, authed.responseCode)
             val reply = authed.inputStream.bufferedReader().readText()
-            assertTrue(reply.contains("v2.0.6.3"))
+            assertTrue(reply.contains("v2.0.6.4"))
         } finally {
             server.stop()
         }

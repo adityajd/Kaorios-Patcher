@@ -16,8 +16,12 @@ android {
         applicationId = "com.kaorios.patcher"
         minSdk = 32
         targetSdk = 36
-        versionCode = 2063
-        versionName = "2.0.6.3-offline"
+        val gitCommit = providers.exec {
+            commandLine("git", "rev-parse", "--short=7", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim() }.orElse("").get()
+        versionCode = 2064
+        versionName = if (gitCommit.isNotEmpty()) "2.0.6.4-offline-g$gitCommit" else "2.0.6.4-offline"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -42,6 +46,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {

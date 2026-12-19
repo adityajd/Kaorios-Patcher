@@ -67,8 +67,8 @@ class OfflinePatcherAndA17HooksTest {
                 assertTrue("Module zip missing $rel", zf.getEntry(rel) != null)
             }
             val propText = zf.getInputStream(zf.getEntry("module.prop")).readBytes().toString(Charsets.UTF_8)
-            assertTrue(propText.contains("version=2.0.6.3"))
-            assertTrue(propText.contains("versionCode=2063"))
+            assertTrue(propText.contains("version=2.0.6.4"))
+            assertTrue(propText.contains("versionCode=2064"))
         }
     }
 

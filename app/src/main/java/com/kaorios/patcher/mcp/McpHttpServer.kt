@@ -144,7 +144,7 @@ class McpHttpServer(
             }
 
             if ((pathOnly == "/" || pathOnly == "/health") && request.method.equals("GET", ignoreCase = true)) {
-                val body = """{"ok":true,"server":"kaorios-patcher-mcp","protocol":"${McpHandler.LATEST_PROTOCOL_VERSION}","endpoints":["/mcp","/sse","/skill","/health"]}"""
+                val body = """{"ok":true,"server":"kaorios-patcher-mcp","version":"${handler.serverVersion}","protocol":"${McpHandler.LATEST_PROTOCOL_VERSION}","endpoints":["/mcp","/sse","/skill","/health"]}"""
                 writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), body.toByteArray(Charsets.UTF_8))
                 return
             }

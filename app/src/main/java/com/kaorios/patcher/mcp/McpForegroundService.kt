@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.kaorios.patcher.BuildConfig
 import com.kaorios.patcher.MainActivity
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.log.LogSink
@@ -55,6 +56,7 @@ object McpServerController {
         val backend = AndroidMcpBackend(appCtx)
         val handler = McpHandler(
             backend = backend,
+            serverVersion = BuildConfig.VERSION_NAME,
             onStats = { method ->
                 val cur = _state.value
                 _state.value = cur.copy(

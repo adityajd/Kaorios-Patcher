@@ -46,8 +46,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.kaorios.patcher.BuildConfig
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.settings.EditorPrefs
+import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.mcp.McpServerController
 import com.kaorios.patcher.mcp.McpSetupHelper
 import kotlinx.coroutines.launch
@@ -262,6 +264,31 @@ fun SettingsScreen(onBack: () -> Unit) {
                     Text(stringResource(R.string.mcp_copy_config), maxLines = 1)
                 }
             }
+
+            Spacer(Modifier.size(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.size(16.dp))
+
+            Text(
+                stringResource(R.string.settings_section_about),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.size(8.dp))
+            Text(
+                stringResource(R.string.settings_about_app_fmt, BuildConfig.VERSION_NAME),
+                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+            )
+            Spacer(Modifier.size(4.dp))
+            Text(
+                stringResource(
+                    R.string.settings_about_payload_fmt,
+                    KaoriosPayloadAssets.OFFLINE_TAG,
+                    KaoriosPayloadAssets.OFFLINE_FRAMEWORK_COMMIT
+                ),
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

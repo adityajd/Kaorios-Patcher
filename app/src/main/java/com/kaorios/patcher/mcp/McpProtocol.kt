@@ -40,7 +40,7 @@ interface McpBackend {
 
 class McpHandler(
     private val backend: McpBackend,
-    private val serverVersion: String = "2.0.6.3-offline",
+    internal val serverVersion: String = "2.0.6.4-offline",
     private val onStats: (method: String) -> Unit = {}
 ) {
     companion object {

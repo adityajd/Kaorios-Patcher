@@ -88,7 +88,7 @@
     <string name="browser_dex_mark_body">Chọn các dex muốn build lại từ smali. Lưu file smali cũng tự động đánh dấu dex tương ứng.</string>
     <string name="browser_tag_dialog_title">Tag release KaoriosToolbox</string>
     <string name="browser_tag_dialog_body">Nhập tag release trên GitHub (hzzmonetvn/Kaorios-Toolbox).</string>
-    <string name="browser_tag_dialog_placeholder">Ví dụ v2.0.6.2</string>
+    <string name="browser_tag_dialog_placeholder">Ví dụ v2.0.6.4</string>
     <string name="browser_tag_dialog_validating">Đang xác thực…</string>
     <string name="browser_tag_dialog_accept">Xác thực &amp; Chạy</string>
     <string name="browser_tag_dialog_hint_ok">Tag hợp lệ sẽ được lưu để Build module dùng lại.</string>
@@ -278,4 +278,8 @@
     <string name="mcp_notification_channel">Kaorios MCP Server</string>
     <string name="mcp_notification_title">Kaorios MCP Server đang chạy</string>
     <string name="mcp_notification_body_fmt">Endpoint %1$s</string>
+
+    <string name="settings_section_about">Phiên bản</string>
+    <string name="settings_about_app_fmt">Kaorios Patcher: %1$s</string>
+    <string name="settings_about_payload_fmt">Payload offline: %1$s (commit %2$s)</string>
 </resources>

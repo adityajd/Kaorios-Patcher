@@ -93,7 +93,7 @@
     <string name="browser_dex_mark_body">Tick dex files to rebuild from smali. Saving a smali file in the editor auto-marks the containing dex.</string>
     <string name="browser_tag_dialog_title">KaoriosToolbox release tag</string>
     <string name="browser_tag_dialog_body">Enter the release tag on GitHub (hzzmonetvn/Kaorios-Toolbox).</string>
-    <string name="browser_tag_dialog_placeholder">e.g. v2.0.6.2</string>
+    <string name="browser_tag_dialog_placeholder">e.g. v2.0.6.4</string>
     <string name="browser_tag_dialog_validating">Validating…</string>
     <string name="browser_tag_dialog_accept">Validate &amp; Run</string>
     <string name="browser_tag_dialog_hint_ok">A valid tag will be saved so Build module can reuse it.</string>
@@ -283,4 +283,8 @@
     <string name="mcp_notification_channel">Kaorios MCP Server</string>
     <string name="mcp_notification_title">Kaorios MCP Server running</string>
     <string name="mcp_notification_body_fmt">Endpoint %1$s</string>
+
+    <string name="settings_section_about">Version</string>
+    <string name="settings_about_app_fmt">Kaorios Patcher: %1$s</string>
+    <string name="settings_about_payload_fmt">Offline Payload: %1$s (commit %2$s)</string>
 </resources>

@@ -84,6 +84,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
 
         buildJsonObject {
             put("offlinePayloadTag", KaoriosPayloadAssets.OFFLINE_TAG)
+            put("offlineFrameworkCommit", KaoriosPayloadAssets.OFFLINE_FRAMEWORK_COMMIT)
             putJsonObject("device") {
                 put("model", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                 put("androidRelease", Build.VERSION.RELEASE)
@@ -134,6 +135,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
     override suspend fun getScriptsCatalog(): String = withContext(Dispatchers.IO) {
         buildJsonObject {
             put("offlinePayloadTag", KaoriosPayloadAssets.OFFLINE_TAG)
+            put("offlineFrameworkCommit", KaoriosPayloadAssets.OFFLINE_FRAMEWORK_COMMIT)
             putJsonArray("scripts") {
                 ActionsRegistry.all.forEach { entry ->
                     add(buildJsonObject {
@@ -161,7 +163,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             appendLine("- Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.BRAND}/${Build.DEVICE})")
             appendLine("- Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), Build: ${Build.DISPLAY}")
             appendLine("- Primary ABI: ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}")
-            appendLine("- Offline Payload Tag: `${KaoriosPayloadAssets.OFFLINE_TAG}`")
+            appendLine("- Offline Payload Tag: `${KaoriosPayloadAssets.OFFLINE_TAG}` (Framework commit `${KaoriosPayloadAssets.OFFLINE_FRAMEWORK_COMMIT}`)")
             appendLine("- `/system/framework` readable: ${SystemFrameworkReader.isAvailable()}")
             if (wd != null) {
                 appendLine("- Active workspace: `${wd.absolutePath}` (`${detectWorkMode(roots).name}`)")
