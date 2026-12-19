@@ -24,12 +24,52 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Run unit tests and build debug and release APKs
-        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
+      - name: Run unit tests and build signed release APK
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEYSTORE_BASE64 || '' }}
+          KAORIOS_STORE_PASSWORD: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_STORE_PASSWORD || '' }}
+          KAORIOS_KEY_ALIAS: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEY_ALIAS || '' }}
+          KAORIOS_KEY_PASSWORD: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
 
-      - name: Upload APKs
+          signing_file=""
+          cleanup_signing() {
+            if [ -n "$signing_file" ] && [ -f "$signing_file" ]; then
+              rm -f "$signing_file"
+            fi
+          }
+          trap cleanup_signing EXIT
+
+          if [ -n "${RELEASE_KEYSTORE_BASE64}" ]; then
+            test -n "${KAORIOS_STORE_PASSWORD}"
+            test -n "${KAORIOS_KEY_ALIAS}"
+            test -n "${KAORIOS_KEY_PASSWORD}"
+            signing_file="${RUNNER_TEMP}/kaorios-release.jks"
+            printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 -d > "$signing_file"
+            chmod 600 "$signing_file"
+            export KAORIOS_KEYSTORE_PATH="$signing_file"
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "::error::Missing release signing secrets on ${GITHUB_REF}"
+            exit 1
+          fi
+
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+
+          if [ -n "$signing_file" ]; then
+            release_apk="app/build/outputs/apk/release/app-release.apk"
+            test -s "$release_apk"
+            sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+            apksigner="$(find "${sdk_root}/build-tools" -name apksigner | sort -V | tail -n 1)"
+            test -x "$apksigner"
+            "$apksigner" verify --verbose "$release_apk"
+          fi
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: kaorios-patcher-apks
-          path: app/build/outputs/apk/**/*.apk
+          name: kaorios-patcher-release-apk
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
