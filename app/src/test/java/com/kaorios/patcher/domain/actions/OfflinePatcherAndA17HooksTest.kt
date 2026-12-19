@@ -393,7 +393,8 @@ class OfflinePatcherAndA17HooksTest {
                 return-void
             .end method
         """.trimIndent()
-        val m = SmaliEngine.MutableMethod(sampleBody.lineSequence().first(), sampleBody.lineSequence().drop(1).dropLast(1).toMutableList())
+        val sampleLines = sampleBody.lines()
+        val m = SmaliEngine.MutableMethod(sampleLines.first(), sampleLines.drop(1).dropLast(1).toMutableList())
         assertTrue(DisableSecureFlagScript.patchCaptureDisplayMethod(m))
         val rendered = m.render()
         assertTrue(rendered.contains(".registers 12"))
@@ -426,5 +427,25 @@ class OfflinePatcherAndA17HooksTest {
         // Re-running HideDevOptions or Toolbox206 must remain idempotent
         assertEquals(afterHideDev, nvcOp.fileTransform!!.invoke(afterHideDev))
         assertEquals(TargetStatus.ALREADY_PATCHED, TargetPatcher.apply("Settings\$NameValueCache.smali", afterHideDev).status)
+    }
+
+    @Test
+    fun buildUseCaseIdentifiesStaleRedividedDexFilesForDeletion() {
+        val decompDir = tmp.newFolder("framework_dex_decomp").apply {
+            File(this, "classes").mkdirs()
+            File(this, "classes2").mkdirs()
+        }
+        val jarDir = tmp.newFolder("framework_jar_decomp").apply {
+            File(this, "classes.dex").writeText("1")
+            File(this, "classes2.dex").writeText("2")
+            File(this, "classes8.dex").writeText("stale")
+        }
+        val map = mapOf(
+            "classes" to com.kaorios.patcher.domain.model.DexEditedEntry(value = 1),
+            "classes2" to com.kaorios.patcher.domain.model.DexEditedEntry(value = 0),
+            "classes8" to com.kaorios.patcher.domain.model.DexEditedEntry(value = 0)
+        )
+        val stale = BuildUseCase.staleDexFilesToRemove(decompDir, jarDir, map)
+        assertEquals(listOf("classes8.dex"), stale.map { it.name })
     }
 }

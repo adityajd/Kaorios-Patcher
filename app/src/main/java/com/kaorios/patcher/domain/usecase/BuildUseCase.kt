@@ -67,6 +67,20 @@ class BuildUseCase(private val ctx: Context) {
             }
         }
 
+        internal fun staleDexFilesToRemove(
+            dexDecompDir: File,
+            jarDecompDir: File,
+            editedMap: Map<String, com.kaorios.patcher.domain.model.DexEditedEntry>
+        ): List<File> {
+            val expectedFiles = editedMap.keys
+                .filter { File(dexDecompDir, it).isDirectory }
+                .map { "$it.dex" }
+                .toSet()
+            return jarDecompDir.listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".dex") && it.name !in expectedFiles }
+                ?: emptyList()
+        }
+
         fun buildModulePropBytes(tag: String): ByteArray {
             val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
                 ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
@@ -208,16 +222,10 @@ class BuildUseCase(private val ctx: Context) {
         LogSink.detail("Build", "compile queue · ${toBuild.size} dex: ${toBuild.keys.joinToString()}")
 
         // Remove stale .dex files from jar_decomp whose smali dir no longer exists or is absent from dex_edited.
-        val expectedFiles = map.keys
-            .filter { File(dexDecompDir, it).isDirectory }
-            .map { "$it.dex" }
-            .toSet()
-        jarDecompDir.listFiles()
-            ?.filter { it.isFile && it.name.endsWith(".dex") && it.name !in expectedFiles }
-            ?.forEach {
-                it.delete()
-                LogSink.d("Build", "removed stale dex: ${it.name}")
-            }
+        staleDexFilesToRemove(dexDecompDir, jarDecompDir, map).forEach {
+            it.delete()
+            LogSink.d("Build", "removed stale dex: ${it.name}")
+        }
         var compiled = 0
         toBuild.forEach { (dexName, entry) ->
             val smaliRoot = File(dexDecompDir, dexName)
