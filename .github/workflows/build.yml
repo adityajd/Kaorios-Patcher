@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      upload_telegram:
+        description: 'Upload signed release APK to Telegram'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -73,3 +78,19 @@ jobs:
           name: kaorios-patcher-release-apk
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+
+      - name: Upload release APK to Telegram
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.upload_telegram != false) }}
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          base_ver="$(sed -n 's/.*"\([0-9][0-9.]*\)-offline".*/\1/p' app/build.gradle.kts | head -n 1)"
+          base_ver="${base_ver:-2.0.6.4}"
+          python3 scripts/upload_telegram.py \
+            --file app/build/outputs/apk/release/app-release.apk \
+            --filename "KaoriosPatcher-${base_ver}-offline-g${short_sha}-release.apk"
