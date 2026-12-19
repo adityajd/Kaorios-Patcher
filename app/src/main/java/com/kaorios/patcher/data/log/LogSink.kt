@@ -41,18 +41,20 @@ object LogSink {
             append(msg)
             if (t != null) {
                 append('\n')
-                append(Log.getStackTraceString(t))
+                append(runCatching { Log.getStackTraceString(t) }.getOrElse { t.stackTraceToString() })
             }
         }
         buffer.append(line).append('\n')
         val snapshot = _lines.value
         val newList = if (snapshot.size > 2000) snapshot.drop(500) + line else snapshot + line
         _lines.value = newList
-        when (level) {
-            "E" -> Log.e("$TAG_ROOT/$tag", msg, t)
-            "W" -> Log.w("$TAG_ROOT/$tag", msg, t)
-            "D" -> Log.d("$TAG_ROOT/$tag", msg, t)
-            else -> Log.i("$TAG_ROOT/$tag", msg, t)
+        runCatching {
+            when (level) {
+                "E" -> Log.e("$TAG_ROOT/$tag", msg, t)
+                "W" -> Log.w("$TAG_ROOT/$tag", msg, t)
+                "D" -> Log.d("$TAG_ROOT/$tag", msg, t)
+                else -> Log.i("$TAG_ROOT/$tag", msg, t)
+            }
         }
     }
 
