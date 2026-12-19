@@ -48,6 +48,14 @@ class OfflinePatcherAndA17HooksTest {
             val lib = File(assetRoot, rel)
             assertTrue("Missing native payload lib: $rel", lib.isFile && lib.length() > 10_000L)
         }
+        assertFalse(
+            "Redundant libkaoripif_diagnostic.so (arm64) must not be bundled",
+            File(assetRoot, "system/lib64/libkaoripif_diagnostic.so").exists()
+        )
+        assertFalse(
+            "Redundant libkaoripif_diagnostic.so (arm32) must not be bundled",
+            File(assetRoot, "system/lib/libkaoripif_diagnostic.so").exists()
+        )
     }
 
     @Test
@@ -71,6 +79,14 @@ class OfflinePatcherAndA17HooksTest {
             for (rel in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
                 assertTrue("Module zip missing $rel", zf.getEntry(rel) != null)
             }
+            assertFalse(
+                "Module zip must not contain redundant arm64 libkaoripif_diagnostic.so",
+                zf.getEntry("system/lib64/libkaoripif_diagnostic.so") != null
+            )
+            assertFalse(
+                "Module zip must not contain redundant arm32 libkaoripif_diagnostic.so",
+                zf.getEntry("system/lib/libkaoripif_diagnostic.so") != null
+            )
             val propText = zf.getInputStream(zf.getEntry("module.prop")).readBytes().toString(Charsets.UTF_8)
             assertTrue(propText.contains("version=2.0.6.4"))
             assertTrue(propText.contains("versionCode=2064"))
@@ -771,5 +787,221 @@ class OfflinePatcherAndA17HooksTest {
         assertTrue("Empty classes7 must be pruned", !File(fwRoot, "classes7").exists())
         assertTrue("Non-empty classes5 must remain", svcKeep.isFile)
         assertTrue("Stale kaorios dir must be removed", !svcMixed.exists())
+    }
+
+    @Test
+    fun accessibilityAddClientUsesTrampolineOutsideTryCatchAndRepairsLegacy() {
+        val syncedSmali = """
+            .class public Lcom/android/server/accessibility/AccessibilityManagerService;
+            .super Ljava/lang/Object;
+
+            .method public addClient(Landroid/view/accessibility/IAccessibilityManagerClient;I)J
+                .locals 4
+                iget-object v2, p0, Lcom/android/server/accessibility/AccessibilityManagerService;->mLock:Ljava/lang/Object;
+                monitor-enter v2
+                :try_start_77
+                const-wide/16 v0, 0x1
+                monitor-exit v2
+                return-wide v0
+                :try_end_13d
+                .catchall {:try_start_77 .. :try_end_13d} :catchall_139
+                :catchall_139
+                move-exception v0
+                monitor-exit v2
+                throw v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val (patched, changed) = AccessibilityManagerServicePatch.patch(syncedSmali)
+        assertTrue(changed)
+        AccessibilityManagerServicePatch.verify(patched)
+        assertTrue("Must branch with goto/32", patched.contains("goto/32 :kaorios_addclient_ret"))
+        assertFalse("Must not emit 8-bit goto", Regex("(?m)^[ \\t]*goto[ \\t]+:kaorios_addclient_ret").containsMatchIn(patched))
+        val tryEndIdx = patched.indexOf(":try_end_13d")
+        val catchIdx = patched.indexOf(".catchall {:try_start_77 .. :try_end_13d} :catchall_139")
+        val throwIdx = patched.indexOf("throw v0")
+        val lblIdx = patched.indexOf(":kaorios_addclient_ret\n")
+        val binderIdx = patched.indexOf("Landroid/os/Binder;->getCallingUid()I")
+        val hookIdx = patched.indexOf("KaoriosHook;->maybeSpoofAccessibilityState(IJ)J")
+        assertTrue("Trampoline label must follow :try_end_13d, .catchall, and catch handler", lblIdx > tryEndIdx && lblIdx > catchIdx && lblIdx > throwIdx)
+        assertTrue("Binder.getCallingUid() must sit inside trampoline after catch handler", binderIdx > lblIdx)
+        assertTrue("STATE_HOOK must sit inside trampoline after Binder.getCallingUid()", hookIdx > binderIdx)
+        assertEquals(1, Regex("KaoriosHook;->maybeSpoofAccessibilityState\\(IJ\\)J").findAll(patched).count())
+        assertEquals(1, Regex("(?m)^[ \\t]*return-wide[ \\t]+").findAll(patched).count())
+
+        // Idempotency
+        val (second, secondChanged) = AccessibilityManagerServicePatch.patch(patched)
+        assertFalse("Re-running patch on trampoline output must be idempotent", secondChanged)
+        assertEquals(patched, second)
+
+        // Legacy inline-in-try hook must be rejected by verify(), then repaired cleanly by patch()
+        val legacySmali = """
+            .class public Lcom/android/server/accessibility/AccessibilityManagerService;
+            .super Ljava/lang/Object;
+
+            .method public addClient(Landroid/view/accessibility/IAccessibilityManagerClient;I)J
+                .locals 10
+                move-object/16 v4, p0
+                move-object/16 v5, p1
+                move/16 v6, p2
+                iget-object v2, v4, Lcom/android/server/accessibility/AccessibilityManagerService;->mLock:Ljava/lang/Object;
+                monitor-enter v2
+                :try_start_77
+                const-wide/16 v0, 0x1
+                monitor-exit v2
+                invoke-static {}, Landroid/os/Binder;->getCallingUid()I
+                move-result v7
+                move-wide/16 v8, v0
+                invoke-static/range {v7 .. v9}, Landroid/security/kaorios/KaoriosHook;->maybeSpoofAccessibilityState(IJ)J
+                move-result-wide v0
+                return-wide v0
+                :try_end_13d
+                .catchall {:try_start_77 .. :try_end_13d} :catchall_139
+                :catchall_139
+                move-exception v0
+                monitor-exit v2
+                throw v0
+            .end method
+        """.trimIndent() + "\n"
+
+        var legacyError: String? = null
+        try {
+            AccessibilityManagerServicePatch.verify(legacySmali)
+        } catch (e: IllegalArgumentException) {
+            legacyError = e.message
+        }
+        assertTrue(
+            "verify() must reject legacy inline-in-try hook for being inside try/catch, got: $legacyError",
+            legacyError?.contains("outside try/catch") == true
+        )
+
+        val (repaired, repairedChanged) = AccessibilityManagerServicePatch.patch(legacySmali)
+        assertTrue("patch() must repair legacy inline-in-try hook", repairedChanged)
+        AccessibilityManagerServicePatch.verify(repaired)
+        assertTrue(repaired.contains("move-wide/16 v8, v0"))
+        assertTrue(repaired.contains("goto/32 :kaorios_addclient_ret"))
+        assertTrue(repaired.indexOf(":kaorios_addclient_ret\n") > repaired.indexOf("throw v0"))
+        assertFalse(AccessibilityManagerServicePatch.patch(repaired).second)
+
+        // Multi-return: 2 return-wide instructions with different registers route to a single trampoline
+        val multiRetSmali = """
+            .class public Lcom/android/server/accessibility/AccessibilityManagerService;
+            .super Ljava/lang/Object;
+
+            .method public addClient(Landroid/view/accessibility/IAccessibilityManagerClient;I)J
+                .locals 6
+                iget-object v4, p0, Lcom/android/server/accessibility/AccessibilityManagerService;->mLock:Ljava/lang/Object;
+                monitor-enter v4
+                :try_start_1
+                if-eqz p2, :cond_alt
+                const-wide/16 v0, 0x1
+                monitor-exit v4
+                return-wide v0
+                :cond_alt
+                const-wide/16 v2, 0x2
+                monitor-exit v4
+                return-wide v2
+                :try_end_1
+                .catchall {:try_start_1 .. :try_end_1} :catchall_1
+                :catchall_1
+                move-exception v0
+                monitor-exit v4
+                throw v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val (multiPatched, multiChanged) = AccessibilityManagerServicePatch.patch(multiRetSmali)
+        assertTrue(multiChanged)
+        AccessibilityManagerServicePatch.verify(multiPatched)
+        assertEquals(2, Regex("goto/32 :kaorios_addclient_ret").findAll(multiPatched).count())
+        assertTrue(multiPatched.contains("move-wide/16 v10, v0"))
+        assertTrue(multiPatched.contains("move-wide/16 v10, v2"))
+        assertEquals(1, Regex("KaoriosHook;->maybeSpoofAccessibilityState\\(IJ\\)J").findAll(multiPatched).count())
+        assertEquals(1, Regex("(?m)^[ \\t]*return-wide[ \\t]+").findAll(multiPatched).count())
+    }
+
+    @Test
+    fun importDexPreservesVerbatimBytesInSiblingJarDecompAndPassesStaleCheck() {
+        val assetRoot = listOf(
+            File("src/main/assets/kaorios-payload"),
+            File("app/src/main/assets/kaorios-payload")
+        ).firstOrNull { it.isDirectory }
+        requireNotNull(assetRoot) { "kaorios-payload asset directory not found" }
+        val payloadDex = File(assetRoot, "classes.dex")
+        val originalBytes = payloadDex.readBytes()
+
+        val ws = tmp.newFolder("ws")
+        val decompDir = File(ws, "framework_dex_decomp").apply { mkdirs() }
+        val jarDir = File(ws, "framework_jar_decomp").apply { mkdirs() }
+        for (name in listOf("classes", "classes2", "classes3", "classes4", "classes5", "classes6")) {
+            File(decompDir, name).mkdirs()
+            File(jarDir, "$name.dex").writeBytes("stock-$name".toByteArray())
+        }
+        val initialMap = listOf("classes", "classes2", "classes3", "classes4", "classes5", "classes6")
+            .associateWith { com.kaorios.patcher.domain.model.DexEditedEntry(value = 0, version = 39) }
+        com.kaorios.patcher.data.workspace.DexEditedStore.write(decompDir, initialMap)
+
+        val imported = kotlinx.coroutines.runBlocking {
+            com.kaorios.patcher.domain.usecase.ImportDexUseCase.importFromFile(
+                targetRoot = decompDir,
+                dexFile = payloadDex,
+                ownsFile = false
+            )
+        }
+        assertEquals("classes7", imported)
+        val preserved = File(jarDir, "classes7.dex")
+        assertTrue("Sibling jar_decomp must receive verbatim classes7.dex", preserved.isFile)
+        assertTrue("Preserved classes7.dex must be byte-identical", originalBytes.contentEquals(preserved.readBytes()))
+        assertTrue(
+            "Decompiled smali dir must still exist for PayloadAbiVerifier/editor",
+            File(decompDir, "classes7").isDirectory && File(decompDir, "classes7").walkTopDown().any { it.extension == "smali" }
+        )
+
+        val editedMap = com.kaorios.patcher.data.workspace.DexEditedStore.read(decompDir)
+        assertEquals(0, editedMap.getValue("classes7").value)
+        assertTrue(
+            "staleDexFilesToRemove must keep value=0 imported classes7.dex",
+            BuildUseCase.staleDexFilesToRemove(decompDir, jarDir, editedMap).isEmpty()
+        )
+
+        // Fallback when sibling *_jar_decomp directory does not exist: value = 1
+        val standaloneRoot = File(ws, "standalone_dex_decomp").apply { mkdirs() }
+        val fallbackName = kotlinx.coroutines.runBlocking {
+            com.kaorios.patcher.domain.usecase.ImportDexUseCase.importFromFile(
+                targetRoot = standaloneRoot,
+                dexFile = payloadDex,
+                ownsFile = false
+            )
+        }
+        assertEquals("classes", fallbackName)
+        assertEquals(
+            1,
+            com.kaorios.patcher.data.workspace.DexEditedStore.read(standaloneRoot).getValue("classes").value
+        )
+    }
+
+    @Test
+    fun customizeShUsesLfOnlyAndClearsArtApexDataCaches() {
+        val tmplRoot = listOf(
+            File("src/main/assets/module-template"),
+            File("app/src/main/assets/module-template")
+        ).firstOrNull { it.isDirectory }
+        requireNotNull(tmplRoot) { "module-template asset directory not found" }
+
+        val customizeBytes = File(tmplRoot, "customize.sh").readBytes()
+        assertEquals("customize.sh must use LF-only (0 CR bytes)", 0, customizeBytes.count { it == '\r'.code.toByte() })
+
+        val text = customizeBytes.toString(Charsets.UTF_8)
+        assertTrue(text.contains("JAR_COUNT"))
+        assertTrue(text.contains("LIBKAORI_64"))
+        assertTrue(text.contains("LIBKAORI_32"))
+        assertTrue(text.contains("set_perm_recursive"))
+        assertTrue(text.contains("chcon -R u:object_r:system_file:s0"))
+        assertTrue(text.contains("system/priv-app"))
+        assertTrue(text.contains("rm -rf /data/system/package_cache/*"))
+        assertTrue(text.contains("rm -rf /data/dalvik-cache/arm64/system@framework@* /data/dalvik-cache/arm64/system_ext@framework@*"))
+        assertTrue(text.contains("rm -rf /data/dalvik-cache/arm/system@framework@* /data/dalvik-cache/arm/system_ext@framework@*"))
+        assertTrue(text.contains("rm -rf /data/misc/apexdata/com.android.art/dalvik-cache/arm64/system@framework@* /data/misc/apexdata/com.android.art/dalvik-cache/arm64/system_ext@framework@*"))
+        assertTrue(text.contains("rm -rf /data/misc/apexdata/com.android.art/dalvik-cache/arm/system@framework@* /data/misc/apexdata/com.android.art/dalvik-cache/arm/system_ext@framework@*"))
     }
 }

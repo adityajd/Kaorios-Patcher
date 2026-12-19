@@ -10,21 +10,18 @@ import java.nio.file.Files
  * Tài nguyên KaoriosToolbox nhúng trực tiếp trong APK (patch & đóng module hoàn toàn offline).
  *
  * - `kaorios-payload/classes.dex`: DEX framework KaoriosHook/KaoriosFramework mới nhất.
- * - `kaorios-payload/system/lib64/libkaoripif.so`, `system/lib/libkaoripif.so`,
- *   `system/lib64/libkaoripif_diagnostic.so`, `system/lib/libkaoripif_diagnostic.so`:
- *   Native PIF & hardware spoofing/diagnostic libraries cho arm64-v8a và armeabi-v7a.
+ * - `kaorios-payload/system/lib64/libkaoripif.so`, `system/lib/libkaoripif.so`:
+ *   Thư viện native hợp nhất (PIF, hardware spoofing và PifNative diagnostics) cho arm64-v8a và armeabi-v7a.
  */
 object KaoriosPayloadAssets {
 
     const val OFFLINE_TAG = "v2.0.6.4"
-    const val OFFLINE_FRAMEWORK_COMMIT = "3afaf49"
+    const val OFFLINE_FRAMEWORK_COMMIT = "e0f2dba"
     const val DEX_ASSET_PATH = "kaorios-payload/classes.dex"
 
     val NATIVE_LIB_RELATIVE_PATHS = listOf(
         "system/lib64/libkaoripif.so",
-        "system/lib/libkaoripif.so",
-        "system/lib64/libkaoripif_diagnostic.so",
-        "system/lib/libkaoripif_diagnostic.so"
+        "system/lib/libkaoripif.so"
     )
 
     fun extractPayloadDex(ctx: Context, cacheDir: File = File(ctx.cacheDir, "offline-payload")): File {
