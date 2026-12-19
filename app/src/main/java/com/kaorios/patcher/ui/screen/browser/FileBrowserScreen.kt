@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
@@ -44,8 +43,10 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +66,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,7 +86,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.res.stringResource
 import com.kaorios.patcher.R
-import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.data.log.LogPasteUploader
+import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.domain.actions.ActionsRegistry
 import com.kaorios.patcher.domain.actions.PatchMode
@@ -126,6 +129,8 @@ fun FileBrowserScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var pendingQuery by remember { mutableStateOf("") }
     var importTargetRoot by remember { mutableStateOf<File?>(null) }
+    var uploadingLog by remember { mutableStateOf(false) }
+    val editorPrefs by EditorPrefs.flow(ctx).collectAsState(initial = EditorPrefs.Snapshot())
 
     var pendingBuildKind by remember { mutableStateOf<BuildUseCase.BuildKind?>(null) }
 
@@ -163,18 +168,6 @@ fun FileBrowserScreen(
                 vm.clearQuery()
             }
             else -> showExitConfirm = true
-        }
-    }
-
-    val logExport = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        if (uri != null) scope.launch {
-            runCatching { LogSink.export(ctx, uri) }
-                .onSuccess { snackbar.showSnackbar(ctx.getString(R.string.log_exported)) }
-                .onFailure {
-                    snackbar.showSnackbar(ctx.getString(R.string.log_save_failed_fmt, it.message ?: ""))
-                }
         }
     }
 
@@ -254,9 +247,24 @@ fun FileBrowserScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        logExport.launch("kaorios_log_${System.currentTimeMillis()}.txt")
-                    }) { Icon(Icons.AutoMirrored.Filled.Article, contentDescription = stringResource(R.string.cd_save_log)) }
+                    IconButton(
+                        enabled = !uploadingLog,
+                        onClick = {
+                            if (uploadingLog) return@IconButton
+                            uploadingLog = true
+                            scope.launch {
+                                val msg = LogPasteUploader.shareCurrentLogMessage(ctx, editorPrefs.logPasteProvider)
+                                uploadingLog = false
+                                snackbar.showSnackbar(msg)
+                            }
+                        }
+                    ) {
+                        if (uploadingLog) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.cd_save_log))
+                        }
+                    }
                     IconButton(onClick = { showBuildDialog = true }) {
                         Icon(Icons.Filled.Build, contentDescription = stringResource(R.string.cd_build))
                     }

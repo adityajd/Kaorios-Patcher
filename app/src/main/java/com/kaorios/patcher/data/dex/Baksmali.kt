@@ -68,7 +68,7 @@ object Baksmali {
         }
         jobs.awaitAll()
         check(failures.isEmpty()) {
-            "Baksmali bỏ sót ${failures.size} class: ${failures.take(5).joinToString()}"
+            "Baksmali failed on ${failures.size} class(es): ${failures.take(5).joinToString()}"
         }
         total
     }

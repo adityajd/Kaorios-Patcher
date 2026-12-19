@@ -31,11 +31,10 @@ object RemoveInvokeCustomScript : ActionScript {
         "Landroid/media/MediaRouter2\$PackageNameUserHandlePair;"
     )
 
-    /** Services classes chứa các inner class với invoke-custom. */
+    /** Services classes containing inner classes with invoke-custom. */
     private val SERVICES_CLASSES = listOf(
         "Lcom/android/server/BinaryTransparencyService\$Digest;",
         "Lcom/android/server/inputmethod/AdditionalSubtypeMapRepository\$WriteTask;",
-        "Lcom/android/server/policy/PhoneWindowManager\$SwitchKeyboardLayoutMessageObject;",
         "Lcom/android/server/policy/PhoneWindowManager\$SwitchKeyboardLayoutMessageObject;",
         "Lcom/android/server/policy/SingleKeyGestureDetector\$MessageObject;"
     )
@@ -67,7 +66,8 @@ object RemoveInvokeCustomScript : ActionScript {
             key = "${classDesc.removeSuffix(";").replace("/", ".")}.$methodSig",
             classDescriptor = classDesc,
             methodSignature = methodSig,
-            checkBannedWords = true
+            checkBannedWords = true,
+            optional = true
         ) { m ->
             clearMethodToReturnFalse(m)
         }

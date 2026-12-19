@@ -54,12 +54,12 @@ class ActionRunner(
             val ops = script.operations.filter { patchMode.includes(it.patchMode) }
             if (script.operations.isNotEmpty() && ops.isEmpty()) {
                 FileIo.deleteRecursively(snapshotDir)
-                LogSink.w("Actions", "SKIP · ${script.id} — không có op nào thuộc $patchMode")
+                LogSink.w("Actions", "SKIP · ${script.id} — no operation matches $patchMode")
                 return@withContext RunResult(
                     scriptId = script.id,
                     ok = false,
                     entries = entry,
-                    error = "Script ${script.id} không có operation nào thuộc chế độ $patchMode"
+                    error = "Script ${script.id} has no operations for $patchMode mode"
                 )
             }
 
@@ -67,20 +67,20 @@ class ActionRunner(
 
             // Pass 1: copy file + init entry
             for (op in ops) {
-                progress("[${script.id}] chuẩn bị ${op.key}")
+                progress("[${script.id}] preparing ${op.key}")
                 try {
                     val matches = SmaliEngine.findAllForClass(roots, op.classDescriptor)
-                    // Fail-closed: cùng một class ở nhiều classesN là layout mơ hồ, không đoán.
+                    // Fail-closed: same class in multiple classesN is ambiguous.
                     check(matches.size <= 1) {
                         "Unsupported layout: ambiguous duplicate target filenames (${op.classDescriptor})"
                     }
                     val srcFile = matches.firstOrNull()
                     if (srcFile == null) {
                         if (op.optional) {
-                            LogSink.d("Actions", "prep SKIP · ${op.key} (không có ${op.classDescriptor})")
+                            LogSink.d("Actions", "prep SKIP · ${op.key} (missing ${op.classDescriptor})")
                             continue
                         }
-                        throw IllegalStateException("Không tìm file cho ${op.classDescriptor}")
+                        throw IllegalStateException("Target file not found for ${op.classDescriptor}")
                     }
                     check(!Files.isSymbolicLink(srcFile.toPath())) {
                         "Unsupported layout: symbolic-link target (${srcFile.name})"
@@ -108,7 +108,7 @@ class ActionRunner(
                 }
                 val snap = snapshotMap[op.key] ?: run {
                     if (op.optional) {
-                        LogSink.d("Actions", "patch SKIP · ${op.key} (không có file mục tiêu)")
+                        LogSink.d("Actions", "patch SKIP · ${op.key} (target file missing)")
                         entry[op.key] = 0
                     } else {
                         entry[op.key] = 1
@@ -117,8 +117,12 @@ class ActionRunner(
                 }
                 progress("[${script.id}] patch ${op.key}")
                 try {
-                    applyOp(op, snap.snapFile)
-                    LogSink.detail("Actions", "patch OK · ${op.key}")
+                    val applied = applyOp(op, snap.snapFile)
+                    if (applied) {
+                        LogSink.detail("Actions", "patch OK · ${op.key}")
+                    } else {
+                        LogSink.d("Actions", "patch SKIP · ${op.key} (optional method missing)")
+                    }
                 } catch (t: Throwable) {
                     LogSink.e("Actions", "patch FAIL · ${op.key}: ${t.message}", t)
                     entry[op.key] = 1
@@ -135,7 +139,7 @@ class ActionRunner(
                     scriptId = script.id,
                     ok = false,
                     entries = entry,
-                    error = "Rollback do có op lỗi: ${entry.filterValues { it == 1 }.keys.joinToString()}"
+                    error = "Rolled back due to failed op(s): ${entry.filterValues { it == 1 }.keys.joinToString()}"
                 )
             }
 
@@ -157,8 +161,14 @@ class ActionRunner(
             }
             progress("[${script.id}] commit ${snapshotMap.size} file(s)")
             val touchedDex = mutableSetOf<Pair<File /*root*/, String /*dexName*/>>()
+            val seenTargets = mutableSetOf<File>()
+            var modifiedFiles = 0
             for (snap in snapshotMap.values) {
+                if (!seenTargets.add(snap.originalFile)) continue
+                val newBytes = snap.snapFile.readBytes()
+                if (newBytes.contentEquals(snap.originalBytes)) continue
                 snap.snapFile.copyTo(snap.originalFile, overwrite = true)
+                modifiedFiles++
                 val (root, dexName) = resolveDexContext(snap.originalFile) ?: continue
                 touchedDex.add(root to dexName)
             }
@@ -166,7 +176,7 @@ class ActionRunner(
                 DexEditedStore.setEditedFlag(root, dexName, 1)
             }
             val dirtySummary = touchedDex.joinToString { "${it.first.name}/${it.second}" }
-            LogSink.detail("Actions", "commit · ${snapshotMap.size} file(s) → mark dirty: $dirtySummary")
+            LogSink.detail("Actions", "commit · $modifiedFiles file(s) modified → mark dirty: $dirtySummary")
             FileIo.deleteRecursively(snapshotDir)
 
             // afterCommit: chạy các bước post-process (download, xóa folder theo tên, ...).
@@ -190,27 +200,28 @@ class ActionRunner(
             }
         }
 
-    private fun applyOp(op: ScriptOp, snapshotFile: File) {
+    private fun applyOp(op: ScriptOp, snapshotFile: File): Boolean {
         if (op.fileTransform != null) {
             val transformed = op.fileTransform.invoke(snapshotFile.readText())
             snapshotFile.writeText(transformed)
-            return
+            return true
         }
         val slice = when (val anchor = op.methodAnchorLineContains) {
             null -> SmaliEngine.extractMethod(snapshotFile, op.methodSignature)
-                ?: error("Không tìm method `${op.methodSignature}` trong ${snapshotFile.name}")
+                ?: if (op.optional) return false
+                else error("Method `${op.methodSignature}` not found in ${snapshotFile.name}")
             else -> SmaliEngine.extractMethodContainingLine(snapshotFile, anchor)
-                ?: error(
-                    "Không tìm method chứa dòng `$anchor` trong ${snapshotFile.name}"
-                )
+                ?: if (op.optional) return false
+                else error("Method containing `$anchor` not found in ${snapshotFile.name}")
         }
         val mut = SmaliEngine.toMutable(slice)
         if (op.checkBannedWords) {
             val bad = SmaliEngine.findBannedKeyword(mut)
-            if (bad != null) error("Gặp từ cấm `$bad` trong body method — bỏ qua.")
+            if (bad != null) error("Forbidden keyword `$bad` found in method body — skipped.")
         }
         op.transform(mut)
         SmaliEngine.writeMethodBack(slice, mut)
+        return true
     }
 
     /** Đi ngược từ file smali tới thư mục cha của classesN, trả (rootDecomp, dexName). */

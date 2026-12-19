@@ -103,7 +103,7 @@ class BuildUseCase(private val ctx: Context) {
         progress: (stage: String) -> Unit = {}
     ): Result = withContext(Dispatchers.IO) {
         val t0 = System.currentTimeMillis()
-        LogSink.section("Build", "bắt đầu · $kind · $mode")
+        LogSink.section("Build", "start · $kind · $mode")
         LogSink.detail("Build", workDir.absolutePath)
 
         val outputsDir = Workspace.outputDir(workDir)
@@ -169,7 +169,7 @@ class BuildUseCase(private val ctx: Context) {
         }
 
         val dt = System.currentTimeMillis() - t0
-        LogSink.section("Build", "xong · $compiled dex · ${finalOutputs.size} output · ${dt}ms")
+        LogSink.section("Build", "done · $compiled dex · ${finalOutputs.size} output · ${dt}ms")
         Result(finalOutputs, compiled, kind, moduleTag)
     }
 
@@ -202,15 +202,16 @@ class BuildUseCase(private val ctx: Context) {
     ): Int {
         val map = DexEditedStore.read(dexDecompDir)
         if (map.isEmpty()) {
-            LogSink.w("Build", "dex_edited.json rỗng · ${dexDecompDir.name}"); return 0
+            LogSink.w("Build", "dex_edited.json empty · ${dexDecompDir.name}"); return 0
         }
         val toBuild = map.filterValues { it.value == 1 }
         LogSink.detail("Build", "compile queue · ${toBuild.size} dex: ${toBuild.keys.joinToString()}")
 
-        // Xoá các .dex trong jar_decomp KHÔNG có entry trong dex_edited (dex dư sau redivide).
-        // Với KAORIOS/OTHER_JAR thông thường, tất cả dex có entry → no-op.
-        // Với DEX_REDIVISION (sau redivide): dex_edited chỉ có N dex mới, các .dex thừa bị xoá.
-        val expectedFiles = map.keys.map { "$it.dex" }.toSet()
+        // Remove stale .dex files from jar_decomp whose smali dir no longer exists or is absent from dex_edited.
+        val expectedFiles = map.keys
+            .filter { File(dexDecompDir, it).isDirectory }
+            .map { "$it.dex" }
+            .toSet()
         jarDecompDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".dex") && it.name !in expectedFiles }
             ?.forEach {
@@ -221,7 +222,7 @@ class BuildUseCase(private val ctx: Context) {
         toBuild.forEach { (dexName, entry) ->
             val smaliRoot = File(dexDecompDir, dexName)
             if (!smaliRoot.isDirectory) {
-                LogSink.w("Build", "SKIP $dexName — không có thư mục smali"); return@forEach
+                LogSink.w("Build", "SKIP $dexName — missing smali directory"); return@forEach
             }
             progress(ctx.getString(R.string.build_progress_compile_dex_fmt, dexName, entry.version))
             val t0 = System.currentTimeMillis()

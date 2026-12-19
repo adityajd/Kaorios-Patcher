@@ -26,6 +26,7 @@ object EditorPrefs {
     private val KEY_MCP_PORT = intPreferencesKey("mcp_port")
     private val KEY_MCP_LAN = booleanPreferencesKey("mcp_lan")
     private val KEY_MCP_TOKEN = stringPreferencesKey("mcp_token")
+    private val KEY_LOG_PASTE_PROVIDER = stringPreferencesKey("log_paste_provider")
 
     data class Snapshot(
         val fontSize: Float = 14f,
@@ -37,7 +38,8 @@ object EditorPrefs {
         val mcpEnabled: Boolean = false,
         val mcpPort: Int = 8765,
         val mcpLanAccess: Boolean = false,
-        val mcpToken: String = ""
+        val mcpToken: String = "",
+        val logPasteProvider: String = "auto" // "auto" | "nullpaste" | "pasteguru"
     )
 
     fun flow(ctx: Context): Flow<Snapshot> = ctx.editorDataStore.data.map { p ->
@@ -51,7 +53,8 @@ object EditorPrefs {
             mcpEnabled = p[KEY_MCP_ENABLED] ?: false,
             mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
             mcpLanAccess = p[KEY_MCP_LAN] ?: false,
-            mcpToken = p[KEY_MCP_TOKEN] ?: ""
+            mcpToken = p[KEY_MCP_TOKEN] ?: "",
+            logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto"
         )
     }
 
@@ -67,7 +70,8 @@ object EditorPrefs {
                 mcpEnabled = p[KEY_MCP_ENABLED] ?: false,
                 mcpPort = (p[KEY_MCP_PORT] ?: 8765).coerceIn(1024, 65535),
                 mcpLanAccess = p[KEY_MCP_LAN] ?: false,
-                mcpToken = p[KEY_MCP_TOKEN] ?: ""
+                mcpToken = p[KEY_MCP_TOKEN] ?: "",
+                logPasteProvider = p[KEY_LOG_PASTE_PROVIDER] ?: "auto"
             )
             val next = current.mutator()
             p[KEY_FONT_SIZE] = next.fontSize
@@ -80,6 +84,7 @@ object EditorPrefs {
             p[KEY_MCP_PORT] = next.mcpPort.coerceIn(1024, 65535)
             p[KEY_MCP_LAN] = next.mcpLanAccess
             p[KEY_MCP_TOKEN] = next.mcpToken
+            p[KEY_LOG_PASTE_PROVIDER] = next.logPasteProvider
         }
     }
 }

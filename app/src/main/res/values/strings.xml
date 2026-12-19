@@ -141,7 +141,7 @@
     <string name="cd_export_merged_dex">Export merged dex</string>
     <string name="cd_actions">Actions</string>
     <string name="cd_build">Build</string>
-    <string name="cd_save_log">Save log</string>
+    <string name="cd_save_log">Share log link</string>
     <string name="cd_back">Back</string>
     <string name="cd_more">More</string>
     <string name="cd_undo">Undo</string>
@@ -202,6 +202,9 @@
     <string name="log_title">Log</string>
     <string name="log_exported">Log saved</string>
     <string name="log_save_failed_fmt">Failed: %1$s</string>
+    <string name="log_empty">Log is empty</string>
+    <string name="log_link_copied_fmt">Copied link (%1$s): %2$s</string>
+    <string name="log_upload_failed_fmt">Upload failed: %1$s</string>
     <string name="cd_clear_log">Clear log</string>
 
     <!-- ================= Settings ================= -->
@@ -287,4 +290,9 @@
     <string name="settings_section_about">Version</string>
     <string name="settings_about_app_fmt">Kaorios Patcher: %1$s</string>
     <string name="settings_about_payload_fmt">Offline Payload: %1$s (commit %2$s)</string>
+    <string name="settings_section_log_paste">Log Sharing (Paste API)</string>
+    <string name="settings_log_paste_hint">Uploads logs without an account and copies the link when exporting logs.</string>
+    <string name="settings_log_paste_auto">Auto</string>
+    <string name="settings_log_paste_nullpaste">NullPaste</string>
+    <string name="settings_log_paste_pasteguru">Paste Guru</string>
 </resources>

@@ -59,7 +59,7 @@ object DexRedivision {
         onProgress: (stage: String, current: Int, total: Int) -> Unit = { _, _, _ -> }
     ): List<String> = withContext(Dispatchers.IO) {
         val mergedRoot = File(dexDecompDir, mergedSubdirName)
-        require(mergedRoot.isDirectory) { "Merged dir không tồn tại: $mergedRoot" }
+        require(mergedRoot.isDirectory) { "Merged dir does not exist: $mergedRoot" }
 
         // 1) List all smali
         val allFiles = mergedRoot.walkTopDown()
@@ -67,7 +67,7 @@ object DexRedivision {
             .toList()
         val total = allFiles.size
         LogSink.i(TAG, "Parsing $total smali files, limit=$limit")
-        if (total == 0) error("Không có smali nào trong $mergedRoot")
+        if (total == 0) error("No smali files found in $mergedRoot")
         onProgress("Parse smali", 0, total)
 
         // 2) Parse method + field refs
@@ -87,7 +87,7 @@ object DexRedivision {
         })
 
         // 4) Bin-packing
-        onProgress("Phân phối dex", 0, total)
+        onProgress("Allocate dex buckets", 0, total)
         val buckets = ArrayList<DexBucket>()
         for ((idx, sf) in stats.withIndex()) {
             var added = false
@@ -104,7 +104,7 @@ object DexRedivision {
                 val nb = DexBucket()
                 nb.addFile(sf); buckets.add(nb)
             }
-            if ((idx + 1) % 1000 == 0) onProgress("Phân phối dex", idx + 1, total)
+            if ((idx + 1) % 1000 == 0) onProgress("Allocate dex buckets", idx + 1, total)
         }
         // Sort bucket by method count desc — bucket lớn nhất = classes.
         buckets.sortByDescending { it.methods.size }
@@ -146,7 +146,7 @@ object DexRedivision {
         }
         tempRoot.deleteRecursively()
 
-        LogSink.i(TAG, "Redivide xong — ${names.size} dex folder")
+        LogSink.i(TAG, "Redivide complete — ${names.size} dex folder(s)")
         names
     }
 

@@ -125,12 +125,12 @@ class KaoriosMcpTest {
         val localPrompt = McpSetupHelper.buildAgentPrompt("http://127.0.0.1:8765/mcp", "http://127.0.0.1:8765/mcp", "")
         assertTrue(localPrompt.contains("http://127.0.0.1:8765/mcp"))
         assertTrue(localPrompt.contains("get_patch_skill"))
-        assertFalse(localPrompt.contains("Localhost trên cùng thiết bị"))
+        assertFalse(localPrompt.contains("Localhost on the same device"))
         assertFalse(localPrompt.contains("adb forward"))
 
         val lanPrompt = McpSetupHelper.buildAgentPrompt("http://192.168.3.84:8765/mcp", "http://127.0.0.1:8765/mcp", "tok123")
         assertTrue(lanPrompt.contains("http://192.168.3.84:8765/mcp"))
-        assertTrue(lanPrompt.contains("Localhost trên cùng thiết bị: http://127.0.0.1:8765/mcp"))
+        assertTrue(lanPrompt.contains("Localhost on the same device: http://127.0.0.1:8765/mcp"))
         assertTrue(lanPrompt.contains("Authorization: Bearer tok123"))
 
         val json = McpSetupHelper.buildJsonConfig("http://192.168.3.84:8765/mcp", "tok123")

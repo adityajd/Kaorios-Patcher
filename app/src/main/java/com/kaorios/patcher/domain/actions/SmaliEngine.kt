@@ -247,7 +247,7 @@ object SmaliEngine {
     /** Chèn khối sau dòng .registers X (tìm line đầu tiên khớp). */
     fun insertAfterRegisters(method: MutableMethod, block: String) {
         val idx = method.body.indexOfFirst { it.trimStart().startsWith(".registers ") }
-        if (idx < 0) error("Không tìm thấy `.registers` trong method ${methodName(method)}")
+        if (idx < 0) error("`.registers` directive not found in method ${methodName(method)}")
         require(method.body.count { it.trim() == "#Start KaoriosHook" } == 0) {
             "Duplicate KaoriosHook block in ${methodName(method)}"
         }
@@ -301,7 +301,7 @@ object SmaliEngine {
     /** Chèn khối sau dòng `.end annotation`. */
     fun insertAfterEndAnnotation(method: MutableMethod, block: String) {
         val idx = method.body.indexOfFirst { it.trim() == ".end annotation" }
-        if (idx < 0) error("Không tìm thấy `.end annotation` trong method ${methodName(method)}")
+        if (idx < 0) error("`.end annotation` not found in method ${methodName(method)}")
         ensureEntryLocals(method, block)
         method.body.addAll(idx + 1, wrapHookBlock(block))
     }
@@ -309,7 +309,7 @@ object SmaliEngine {
     /** Chèn khối sau dòng chứa [containsText]. */
     fun insertAfterLineContaining(method: MutableMethod, containsText: String, block: String) {
         val idx = method.body.indexOfFirst { it.contains(containsText) }
-        if (idx < 0) error("Không tìm dòng chứa `$containsText` trong ${methodName(method)}")
+        if (idx < 0) error("Line containing `$containsText` not found in ${methodName(method)}")
         method.body.addAll(idx + 1, wrapHookBlock(block))
     }
 
@@ -320,7 +320,7 @@ object SmaliEngine {
      */
     fun insertHideDevBeforeAnchor(method: MutableMethod, beforeAnchorLine: String) {
         val idx = method.body.indexOfFirst { it.contains(beforeAnchorLine) }
-        if (idx < 0) error("Không tìm dòng chứa `$beforeAnchorLine` trong ${methodName(method)}")
+        if (idx < 0) error("Line containing `$beforeAnchorLine` not found in ${methodName(method)}")
 
         // Quét các dòng TRƯỚC vị trí chèn để tìm thanh ghi đã dùng
         val usedRegs = mutableSetOf<Int>()
@@ -330,7 +330,7 @@ object SmaliEngine {
 
         // Tìm 4 thanh ghi trống liên tiếp trong v0-v15
         val freeRegs = findConsecutiveFreeRegisters(usedRegs.toList().sorted(), 4, 15)
-            ?: error("Không đủ thanh ghi trống (cần 4, giới hạn v0-v15) trong ${methodName(method)}")
+            ?: error("Not enough free registers (need 4 within v0-v15) in ${methodName(method)}")
 
         val v1 = freeRegs[0]
         val v2 = freeRegs[1]
@@ -432,9 +432,9 @@ object SmaliEngine {
     /** Tăng `.registers X → X+1` và trả về register mới được giải phóng (dưới dạng "vN"). */
     fun incrementRegistersAndReturnFree(method: MutableMethod): String {
         val idx = method.body.indexOfFirst { it.trimStart().startsWith(".registers ") }
-        if (idx < 0) error("Không tìm thấy `.registers` trong method ${methodName(method)}")
+        if (idx < 0) error("`.registers` directive not found in method ${methodName(method)}")
         val m = Regex("""^(\s*)\.registers\s+(\d+)\s*$""").matchEntire(method.body[idx])
-            ?: error("`.registers` line không parse được: '${method.body[idx]}'")
+            ?: error("Failed to parse `.registers` line: '${method.body[idx]}'")
         val indent = m.groupValues[1]
         val oldN = m.groupValues[2].toInt()
         val newN = oldN + 1
@@ -459,14 +459,14 @@ object SmaliEngine {
         val idx = method.body.indexOfLast {
             Regex("""^\s*return-object\s+[vp]\d+\s*$""").matches(it)
         }
-        if (idx < 0) error("Không tìm thấy return-object cuối trong ${methodName(method)}")
+        if (idx < 0) error("Trailing return-object not found in ${methodName(method)}")
         method.body.addAll(idx, wrapHookBlock(block) + listOf(""))
     }
 
     /** Chèn block trước dòng đầu tiên chứa [containsText]. */
     fun insertBeforeLineContaining(method: MutableMethod, containsText: String, block: String) {
         val idx = method.body.indexOfFirst { it.contains(containsText) }
-        if (idx < 0) error("Không tìm dòng chứa `$containsText` trong ${methodName(method)}")
+        if (idx < 0) error("Line containing `$containsText` not found in ${methodName(method)}")
         method.body.addAll(idx, wrapHookBlock(block) + listOf(""))
     }
 
@@ -488,7 +488,7 @@ object SmaliEngine {
         if (anchorIdx < 0) {
             LogSink.detail(
                 "SmaliEngine",
-                "skip patch · ${methodName(method)} — không có `$anchorContains`"
+                "skip patch · ${methodName(method)} — missing `$anchorContains`"
             )
             return false
         }
@@ -501,14 +501,14 @@ object SmaliEngine {
             if (t.startsWith("move-result")) { moveIdx = i; break }
             LogSink.detail(
                 "SmaliEngine",
-                "skip patch · ${methodName(method)} — không có move-result sau anchor"
+                "skip patch · ${methodName(method)} — no move-result after anchor"
             )
             return false
         }
         if (moveIdx < 0) {
             LogSink.detail(
                 "SmaliEngine",
-                "skip patch · ${methodName(method)} — không có move-result sau anchor"
+                "skip patch · ${methodName(method)} — no move-result after anchor"
             )
             return false
         }
@@ -518,7 +518,7 @@ object SmaliEngine {
         if (mrMatch == null) {
             LogSink.detail(
                 "SmaliEngine",
-                "skip patch · ${methodName(method)} — không parse move-result: '${method.body[moveIdx].trim()}'"
+                "skip patch · ${methodName(method)} — failed to parse move-result: '${method.body[moveIdx].trim()}'"
             )
             return false
         }
@@ -536,7 +536,7 @@ object SmaliEngine {
         blockBuilder: (movedReg: String, newReg: String) -> String
     ) {
         if (!tryInsertAfterMoveResultFollowingLine(method, anchorContains, blockBuilder)) {
-            error("Không vá được move-result sau `$anchorContains` trong ${methodName(method)}")
+            error("Failed to patch move-result after `$anchorContains` in ${methodName(method)}")
         }
     }
 
@@ -559,17 +559,17 @@ object SmaliEngine {
             val idx = method.body.indexOfFirst { it.contains(afterContaining) }
             if (idx >= 0) idx else fallbackAfter?.let { fb ->
                 method.body.indexOfFirst { it.contains(fb) }
-            } ?: error("Không tìm anchor `$afterContaining` (fallback=$fallbackAfter) trong ${methodName(method)}")
+            } ?: error("Start anchor `$afterContaining` (fallback=$fallbackAfter) not found in ${methodName(method)}")
         } else {
-            // Bắt đầu xoá ngay sau `.registers` (default)
+            // Start deleting right after `.registers` (default)
             method.body.indexOfFirst { it.trimStart().startsWith(".registers ") }
         }
-        if (startIdx < 0) error("Không tìm anchor đầu trong ${methodName(method)}")
+        if (startIdx < 0) error("Start anchor not found in ${methodName(method)}")
 
         val endIdx = if (findLastBefore) method.body.indexOfLast { it.contains(beforeContaining) }
         else method.body.drop(startIdx + 1).indexOfFirst { it.contains(beforeContaining) }
             .let { if (it >= 0) it + startIdx + 1 else -1 }
-        if (endIdx < 0) error("Không tìm anchor cuối `$beforeContaining` trong ${methodName(method)}")
+        if (endIdx < 0) error("End anchor `$beforeContaining` not found in ${methodName(method)}")
         if (endIdx <= startIdx + 1) return // không có gì để xoá
         // Xoá [startIdx+1, endIdx-1]
         val toRemove = endIdx - startIdx - 1
@@ -817,8 +817,8 @@ object SmaliEngine {
     ) {
         val anchor = findEngineGetCertificateChainAputReturn(method.body)
             ?: error(
-                "Không tìm anchor aput-object → return-object cho certificate chain trong ${methodName(method)} " +
-                    "(const/4 chặt, cặp đuôi chỉ-lót, hoặc aput + invoke/move-result + return cùng mảng)."
+                "Certificate chain aput-object → return-object anchor not found in ${methodName(method)} " +
+                    "(tight const/4, loose trailing pair, or aput + invoke/move-result + return on same array)."
             )
         val (aputIdx, xB, xD) = anchor
         val hookText = hookTemplate(xB, xD)

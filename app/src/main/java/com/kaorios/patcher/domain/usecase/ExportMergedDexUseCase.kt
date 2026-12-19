@@ -30,7 +30,7 @@ class ExportMergedDexUseCase(private val ctx: Context) {
                     )
                 }
             }
-            if (smaliFiles.isEmpty()) error("Không có file .smali nào trong selection")
+            if (smaliFiles.isEmpty()) error("No .smali files in selection")
 
             // 2) Tạo thư mục tạm chứa bản sao theo cấu trúc relative-to-classesN.
             val tmpRoot = File.createTempFile("kaorios_export_", ".tmp", ctx.cacheDir).apply {
@@ -42,7 +42,7 @@ class ExportMergedDexUseCase(private val ctx: Context) {
                 for (f in smaliFiles) {
                     val rel = relativeToClasses(f) ?: f.name
                     if (rel in usedRel) {
-                        LogSink.w("ExportDex", "Bỏ qua duplicate class: $rel")
+                        LogSink.w("ExportDex", "Skipping duplicate class: $rel")
                         continue
                     }
                     usedRel.add(rel)
@@ -59,7 +59,7 @@ class ExportMergedDexUseCase(private val ctx: Context) {
 
                 // 4) Ghi qua SAF.
                 ctx.contentResolver.openOutputStream(outputUri)?.use { it.write(bytes) }
-                    ?: error("Không mở được OutputStream cho $outputUri")
+                    ?: error("Failed to open OutputStream for $outputUri")
 
                 copied
             } finally {

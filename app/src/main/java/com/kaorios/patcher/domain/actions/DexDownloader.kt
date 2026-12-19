@@ -51,27 +51,27 @@ object DexDownloader {
 
         val body = httpGetText(apiUrl) { code ->
             if (code == 404) error(
-                if (tag == null) "Repo $repoOwner/$repoName không có release nào."
-                else "Không tìm thấy release có tag '$tag' tại $repoOwner/$repoName."
+                if (tag == null) "Repository $repoOwner/$repoName has no releases."
+                else "Release tag '$tag' not found in $repoOwner/$repoName."
             )
         }
 
         val release = json.parseToJsonElement(body).jsonObject
         val assets: JsonArray = release["assets"]?.jsonArray
-            ?: error("Response không có trường 'assets'.")
-        if (assets.isEmpty()) error("Release chưa có asset nào.")
+            ?: error("Response missing 'assets' field.")
+        if (assets.isEmpty()) error("Release has no assets.")
 
         val match: JsonObject = assets.map { it.jsonObject }
             .firstOrNull { a ->
                 a["name"]?.jsonPrimitive?.content?.endsWith(".$extension", ignoreCase = true) == true
             } ?: error(
-                "Release ${tag ?: "(latest)"} không có asset .$extension. " +
-                    "Assets hiện có: ${assets.joinToString { it.jsonObject["name"]?.jsonPrimitive?.content ?: "?" }}"
+                "Release ${tag ?: "(latest)"} has no .$extension asset. " +
+                    "Available assets: ${assets.joinToString { it.jsonObject["name"]?.jsonPrimitive?.content ?: "?" }}"
             )
 
         val name = match["name"]?.jsonPrimitive?.content ?: "?"
         val url = match["browser_download_url"]?.jsonPrimitive?.content
-            ?: error("Asset $name không có browser_download_url.")
+            ?: error("Asset $name has no browser_download_url.")
         val size = match["size"]?.jsonPrimitive?.content?.toLongOrNull() ?: -1L
         LogSink.i(TAG, "asset .$extension · $name (${size}B)")
         LogSink.d(TAG, "  url: $url")

@@ -136,7 +136,7 @@
     <string name="cd_export_merged_dex">Export merged dex</string>
     <string name="cd_actions">Actions</string>
     <string name="cd_build">Build</string>
-    <string name="cd_save_log">Lưu log</string>
+    <string name="cd_save_log">Chia sẻ link log</string>
     <string name="cd_back">Quay lại</string>
     <string name="cd_more">Thêm</string>
     <string name="cd_undo">Undo</string>
@@ -197,6 +197,9 @@
     <string name="log_title">Log</string>
     <string name="log_exported">Đã lưu log</string>
     <string name="log_save_failed_fmt">Lỗi: %1$s</string>
+    <string name="log_empty">Log đang trống</string>
+    <string name="log_link_copied_fmt">Đã chép link (%1$s): %2$s</string>
+    <string name="log_upload_failed_fmt">Tải log lỗi: %1$s</string>
     <string name="cd_clear_log">Xoá log</string>
 
     <!-- Settings -->
@@ -282,4 +285,9 @@
     <string name="settings_section_about">Phiên bản</string>
     <string name="settings_about_app_fmt">Kaorios Patcher: %1$s</string>
     <string name="settings_about_payload_fmt">Payload offline: %1$s (commit %2$s)</string>
+    <string name="settings_section_log_paste">Chia sẻ log (Paste API)</string>
+    <string name="settings_log_paste_hint">Tải log lên không cần tài khoản và sao chép link khi bấm xuất log.</string>
+    <string name="settings_log_paste_auto">Tự động</string>
+    <string name="settings_log_paste_nullpaste">NullPaste</string>
+    <string name="settings_log_paste_pasteguru">Paste Guru</string>
 </resources>

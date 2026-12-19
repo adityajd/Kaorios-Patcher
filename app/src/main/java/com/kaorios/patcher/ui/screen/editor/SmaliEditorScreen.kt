@@ -917,7 +917,7 @@ private fun ClassSiblingPickerDialog(
                                 )
                                 if (isPrimary) {
                                     Text(
-                                        "primary (bắt buộc)",
+                                        stringResource(R.string.editor_class_sibling_primary),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary
                                     )

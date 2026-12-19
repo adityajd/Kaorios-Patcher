@@ -270,6 +270,51 @@ fun SettingsScreen(onBack: () -> Unit) {
             Spacer(Modifier.size(16.dp))
 
             Text(
+                stringResource(R.string.settings_section_log_paste),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.size(4.dp))
+            Text(
+                stringResource(R.string.settings_log_paste_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.size(8.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "auto" to stringResource(R.string.settings_log_paste_auto),
+                    "nullpaste" to stringResource(R.string.settings_log_paste_nullpaste),
+                    "pasteguru" to stringResource(R.string.settings_log_paste_pasteguru)
+                ).forEach { (id, label) ->
+                    val selected = snapshot.logPasteProvider == id
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        colors = if (selected) {
+                            androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        } else {
+                            androidx.compose.material3.ButtonDefaults.outlinedButtonColors()
+                        },
+                        onClick = {
+                            scope.launch { EditorPrefs.update(ctx) { copy(logPasteProvider = id) } }
+                        }
+                    ) {
+                        Text(label, maxLines = 1)
+                    }
+                }
+            }
+
+            Spacer(Modifier.size(20.dp))
+            HorizontalDivider()
+            Spacer(Modifier.size(16.dp))
+
+            Text(
                 stringResource(R.string.settings_section_about),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold

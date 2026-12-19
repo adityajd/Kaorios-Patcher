@@ -63,7 +63,7 @@ object KaoriosToolbox206Script : ActionScript {
                 val result = TargetPatcher.apply(filename, content, update = false)
                 when (result.status) {
                     TargetStatus.PATCHED, TargetStatus.ALREADY_PATCHED -> result.content
-                    TargetStatus.NOT_TARGET -> error("$filename không nằm trong danh sách mục tiêu patch")
+                    TargetStatus.NOT_TARGET -> error("$filename is not in the patch target list")
                     else -> error("$filename: ${result.status} — ${result.error}")
                 }
             }
@@ -82,16 +82,16 @@ object KaoriosToolbox206Script : ActionScript {
     ) {
         val frameworkRoot = roots.firstOrNull { it.name.startsWith("framework") }
         if (frameworkRoot == null) {
-            LogSink.w("Actions", "Toolbox dex: không có framework root — bỏ qua import")
+            LogSink.w("Actions", "Toolbox dex: no framework root — skipping import")
             return
         }
         val tag = Toolbox206Config.currentTag.ifBlank { KaoriosPayloadAssets.OFFLINE_TAG }
-        progress("Trích xuất payload dex offline ($tag)…")
+        progress("Extracting offline dex payload ($tag)…")
         LogSink.detail("Actions", "Toolbox offline dex · $tag")
 
         val dexFile = KaoriosPayloadAssets.extractPayloadDex(ctx, File(workDir, ".payload_cache"))
 
-        progress("Import Toolbox dex vào ${frameworkRoot.name}…")
+        progress("Importing Toolbox dex into ${frameworkRoot.name}…")
         val imported = ImportDexUseCase(ctx).invoke(frameworkRoot, dexFile, ownsFile = false)
         LogSink.detail("Actions", "Toolbox dex import OK → $imported")
 

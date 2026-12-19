@@ -142,7 +142,7 @@ object RemoveHooksScript : ActionScript {
         roots: List<File>,
         progress: (String) -> Unit
     ) {
-        progress("Quét thư mục có tên cấm…")
+        progress("Scanning forbidden package folders…")
         var totalDeleted = 0
         for (root in roots) {
             val classesDirs = root.listFiles()
@@ -151,30 +151,27 @@ object RemoveHooksScript : ActionScript {
             for (cd in classesDirs) {
                 val victims = cd.walkTopDown()
                     .filter { it.isDirectory && it.name in FORBIDDEN_FOLDER_NAMES }
-                    .toList() // materialize trước khi xóa để tránh ConcurrentModification
+                    .toList() // materialize before deleting to avoid ConcurrentModification
                 if (victims.isEmpty()) continue
                 victims.forEach { v ->
                     val before = totalDeleted
                     FileIo.deleteRecursively(v)
                     totalDeleted++
                     LogSink.d("RemoveHooks", "deleted folder: ${v.absolutePath}")
-                    if (before + 1 != totalDeleted) { /* no-op, chỉ để compile không warning */ }
+                    if (before + 1 != totalDeleted) { /* keep counter active */ }
                 }
-                // Dex chứa folder bị xóa → mark dirty để build lại.
                 DexEditedStore.setEditedFlag(root, cd.name, 1)
             }
         }
-        progress("Xóa xong $totalDeleted thư mục cấm")
+        progress("Removed $totalDeleted forbidden folder(s)")
         if (totalDeleted > 0) {
-            LogSink.detail("RemoveHooks", "đã xóa $totalDeleted thư mục (tên cấm)")
+            LogSink.detail("RemoveHooks", "removed $totalDeleted forbidden folder(s)")
         }
 
-        // Sau cleanup, có thể có classesN không còn file smali nào (vd dex KaoriosToolbox chỉ
-        // chứa folder kaorios/kousei) → drop để build không compile dex rỗng.
-        progress("Dọn classesN rỗng…")
+        progress("Pruning empty classesN folders…")
         val pruned = ClassesCleanup.pruneEmpty(roots)
         if (pruned > 0) {
-            progress("Đã loại $pruned classesN rỗng khỏi workspace")
+            progress("Pruned $pruned empty classesN folder(s) from workspace")
             LogSink.detail("RemoveHooks", "pruned $pruned empty classesN dir(s)")
         }
     }

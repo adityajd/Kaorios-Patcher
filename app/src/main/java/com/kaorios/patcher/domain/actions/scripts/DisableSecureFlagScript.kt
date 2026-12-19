@@ -22,14 +22,14 @@ object DisableSecureFlagScript : ActionScript {
     override val workingDirName = "disable_secure_flag"
 
     override val operations: List<ScriptOp> = listOf(
-        // Op 1: DevicePolicyCacheImpl.isScreenCaptureAllowed(I)Z — chèn sau .registers, return true nếu isSecureFlag.
-        // Không check banned: ROM gốc đã có thể tham chiếu tới `kaorios` (đã vá Toolbox trước đó).
+        // Op 1: DevicePolicyCacheImpl.isScreenCaptureAllowed(I)Z — return true when isSecureFlag.
         ScriptOp(
             key = "services/DevicePolicyCacheImpl.isScreenCaptureAllowed",
             classDescriptor = "Lcom/android/server/devicepolicy/DevicePolicyCacheImpl;",
             methodSignature = "isScreenCaptureAllowed(I)Z",
             checkBannedWords = false
         ) { m ->
+            if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
@@ -46,38 +46,36 @@ object DisableSecureFlagScript : ActionScript {
             SmaliEngine.insertAfterRegisters(m, block)
         },
 
-        // Op 2: WindowManagerService.captureDisplay — optional: bỏ qua nếu ROM không có notAllowCaptureDisplay.
+        // Op 2 (A14-A16): WindowManagerService.captureDisplay(ScreenCapture$...) — optional if ROM lacks anchor.
         ScriptOp(
             key = "services/WindowManagerService.captureDisplay",
             classDescriptor = "Lcom/android/server/wm/WindowManagerService;",
             methodSignature = "captureDisplay(ILandroid/window/ScreenCapture\$CaptureArgs;Landroid/window/ScreenCapture\$ScreenCaptureListener;)V",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
-            SmaliEngine.tryInsertAfterMoveResultFollowingLine(
-                m,
-                anchorContains = "Lcom/android/server/wm/WindowManagerServiceStub;->notAllowCaptureDisplay(Lcom/android/server/wm/RootWindowContainer;I)Z"
-            ) { movedReg, newReg ->
-                """
-                invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
-
-                move-result $newReg
-
-                if-eqz $newReg, :cond_kaorios
-
-                const/4 $movedReg, 0x0
-
-                :cond_kaorios
-                """.trimIndent()
-            }
+            patchCaptureDisplayMethod(m)
         },
 
-        // Op 3: WindowState.isSecureLocked()Z — chèn sau .registers, return false nếu isSecureFlag.
+        // Op 2b (A17+): WindowManagerService.captureDisplay(ScreenCaptureInternal$...) — optional.
+        ScriptOp(
+            key = "services/WindowManagerService.captureDisplayInternal",
+            classDescriptor = "Lcom/android/server/wm/WindowManagerService;",
+            methodSignature = "captureDisplay(ILandroid/window/ScreenCaptureInternal\$CaptureArgs;Landroid/window/ScreenCaptureInternal\$ScreenCaptureListener;)V",
+            checkBannedWords = false,
+            optional = true
+        ) { m ->
+            patchCaptureDisplayMethod(m)
+        },
+
+        // Op 3: WindowState.isSecureLocked()Z — return false when isSecureFlag.
         ScriptOp(
             key = "services/WindowState.isSecureLocked",
             classDescriptor = "Lcom/android/server/wm/WindowState;",
             methodSignature = "isSecureLocked()Z",
             checkBannedWords = false
         ) { m ->
+            if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
@@ -94,13 +92,14 @@ object DisableSecureFlagScript : ActionScript {
             SmaliEngine.insertAfterRegisters(m, block)
         },
 
-        // Op 4: WindowState.setSecureLocked(Z)V — return-void sớm khi isSecureFlag, không gán secure.
+        // Op 4: WindowState.setSecureLocked(Z)V — return early when isSecureFlag.
         ScriptOp(
             key = "services/WindowState.setSecureLocked",
             classDescriptor = "Lcom/android/server/wm/WindowState;",
             methodSignature = "setSecureLocked(Z)V",
             checkBannedWords = false
         ) { m ->
+            if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
@@ -115,4 +114,30 @@ object DisableSecureFlagScript : ActionScript {
             SmaliEngine.insertAfterRegisters(m, block)
         }
     )
+
+    internal fun patchCaptureDisplayMethod(m: SmaliEngine.MutableMethod): Boolean {
+        if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return false
+        return SmaliEngine.tryInsertAfterMoveResultFollowingLine(
+            m,
+            anchorContains = "Lcom/android/server/wm/WindowManagerServiceStub;->notAllowCaptureDisplay(Lcom/android/server/wm/RootWindowContainer;I)Z"
+        ) { movedReg, newReg ->
+            val movedNum = movedReg.drop(1).toIntOrNull() ?: 0
+            val clearOp = if (movedReg.startsWith("v") && movedNum > 15) {
+                "const/16 $movedReg, 0x0"
+            } else {
+                "const/4 $movedReg, 0x0"
+            }
+            """
+            invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
+
+            move-result $newReg
+
+            if-eqz $newReg, :cond_kaorios
+
+            $clearOp
+
+            :cond_kaorios
+            """.trimIndent()
+        }
+    }
 }

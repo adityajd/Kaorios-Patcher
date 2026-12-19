@@ -3,6 +3,7 @@ package com.kaorios.patcher.domain.actions.scripts
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.SmaliEngine
+import com.kaorios.patcher.domain.actions.smali.NameValueCachePatch
 
 /**
  * Script "HideDevOptions" — ẩn Developer Options bằng cách chèn hook check vào các method
@@ -45,7 +46,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         // === Settings$Global ===
@@ -72,7 +73,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterEndAnnotation(m, block)
+            insertHideDevAfterAnnotationIfMissing(m, block)
         },
 
         ScriptOp(
@@ -98,7 +99,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -124,7 +125,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -150,29 +151,20 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         // === Settings$NameValueCache ===
         ScriptOp(
             key = "framework/Settings.NameValueCache.getStringForUser",
             classDescriptor = "Landroid/provider/Settings\$NameValueCache;",
-            methodSignature = "getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;",
-            checkBannedWords = false
-        ) { m ->
-            val block = """
-                invoke-static/range {p1 .. p3}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatusFromNameValueCache(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;
-
-                move-result-object v0
-
-                if-eqz v0, :cond_kaorios
-
-                return-object v0
-
-                :cond_kaorios
-            """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
-        },
+            methodSignature = "",
+            checkBannedWords = false,
+            fileTransform = { content ->
+                if ("KaoriosHook;->shouldHideDevStatus" in content) content
+                else NameValueCachePatch.patch(content).first
+            }
+        ),
 
         // === Settings$Secure ===
         ScriptOp(
@@ -224,7 +216,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -276,7 +268,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -302,7 +294,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -328,7 +320,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         // === Settings$System ===
@@ -381,7 +373,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -433,7 +425,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -459,7 +451,7 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         },
 
         ScriptOp(
@@ -485,7 +477,17 @@ object HideDevOptionsScript : ActionScript {
 
                 :cond_kaorios
             """.trimIndent()
-            SmaliEngine.insertAfterRegisters(m, block)
+            insertHideDevIfMissing(m, block)
         }
     )
+
+    private fun insertHideDevIfMissing(m: SmaliEngine.MutableMethod, block: String) {
+        if (m.body.any { "KaoriosHook;->shouldHideDevStatus" in it }) return
+        SmaliEngine.insertAfterRegisters(m, block)
+    }
+
+    private fun insertHideDevAfterAnnotationIfMissing(m: SmaliEngine.MutableMethod, block: String) {
+        if (m.body.any { "KaoriosHook;->shouldHideDevStatus" in it }) return
+        SmaliEngine.insertAfterEndAnnotation(m, block)
+    }
 }

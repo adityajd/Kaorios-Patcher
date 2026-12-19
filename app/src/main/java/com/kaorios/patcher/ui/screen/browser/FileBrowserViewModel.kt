@@ -121,7 +121,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         )
         _state.value = buildVisible(newState)
 
-        LogSink.section("Browser", "đã load ${roots.size} root · $mode · merge=$virtual")
+        LogSink.section("Browser", "loaded ${roots.size} root(s) · $mode · merge=$virtual")
     }
 
     private fun detectMode(decompDirs: List<File>): WorkMode {
@@ -824,10 +824,22 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
                 break
             }
         }
+        val s = _state.value
+        val freshCache = mutableMapOf<String, List<Node>>()
+        val freshExpanded = s.roots.map { it.expandKey() }.toSet()
         val edited = withContext(Dispatchers.IO) {
+            for (root in s.roots) {
+                freshCache[root.expandKey()] = listChildren(root, s.virtualMerge)
+            }
             roots.associate { it.absolutePath to DexEditedStore.read(it) }
         }
-        _state.value = _state.value.copy(editedValues = edited)
+        _state.value = buildVisible(
+            s.copy(
+                expanded = freshExpanded,
+                childrenCache = freshCache,
+                editedValues = edited
+            )
+        )
         _actionState.value = ActionRunUi(
             running = false,
             stage = getApplication<Application>().getString(R.string.progress_actions_done),

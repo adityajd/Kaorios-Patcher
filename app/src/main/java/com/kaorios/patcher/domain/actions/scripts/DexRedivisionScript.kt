@@ -1,11 +1,13 @@
 package com.kaorios.patcher.domain.actions.scripts
 
 import android.content.Context
+import com.kaorios.patcher.data.dex.DexIo
 import com.kaorios.patcher.data.dex.DexRedivision
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ScriptOp
+import com.kaorios.patcher.domain.model.DexEditedEntry
 import com.kaorios.patcher.util.FileIo
 import java.io.File
 
@@ -48,38 +50,37 @@ object DexRedivisionScript : ActionScript {
     ) {
         val limit = readRedivisionLimit(workDir) ?: DEFAULT_LIMIT
 
-        progress("Bắt đầu Dex Redivision (limit=$limit)…")
+        progress("Starting Dex Redivision (limit=$limit)…")
 
         var totalRedivided = 0
         for (root in roots) {
-            progress("Đang phân tích ${root.name}…")
+            progress("Analyzing ${root.name}…")
 
-            // 1) Tìm tất cả thư mục classesN
+            // 1) Find all classesN folders
             val classesDirs = root.listFiles()
                 ?.filter { it.isDirectory && Regex("""^classes(\d*)$""").matches(it.name) }
                 ?.sortedBy {
-                    // Sắp xếp: classes trước, rồi classes2, classes3...
                     if (it.name == "classes") 0 else it.name.removePrefix("classes").toIntOrNull() ?: Int.MAX_VALUE
                 }
                 ?: emptyList()
 
             if (classesDirs.size <= 1) {
-                LogSink.d("DexRedivision", "${root.name}: chỉ có ${classesDirs.size} thư mục classes — bỏ qua")
+                LogSink.d("DexRedivision", "${root.name}: only ${classesDirs.size} classes dir(s) — skipped")
                 continue
             }
 
             val totalFiles = classesDirs.sumOf { dir ->
                 dir.walkTopDown().count { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             }
-            LogSink.i("DexRedivision", "${root.name}: ${classesDirs.size} thư mục, $totalFiles file smali")
+            LogSink.i("DexRedivision", "${root.name}: ${classesDirs.size} dex dir(s), $totalFiles smali files")
 
-            // 2) Tạo thư mục merge tạm thời
+            // 2) Create temporary merge dir
             val mergeDir = File(root, ".rediv_merge/classes").apply { deleteRecursively(); mkdirs() }
 
-            // 3) Gộp tất cả smali vào mergeDir
+            // 3) Merge all smali into mergeDir
             var merged = 0
             for (classesDir in classesDirs) {
-                progress("Đang gộp ${classesDir.name}…")
+                progress("Merging ${classesDir.name}…")
                 classesDir.walkTopDown()
                     .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
                     .forEach { file ->
@@ -90,32 +91,36 @@ object DexRedivisionScript : ActionScript {
                         merged++
                     }
             }
-            LogSink.d("DexRedivision", "${root.name}: đã gộp $merged file smali")
+            LogSink.d("DexRedivision", "${root.name}: merged $merged smali files")
 
-            // 4) Xóa các thư mục classesN cũ (chỉ giữ lại mergeDir)
+            // 4) Remove old classesN directories
             for (classesDir in classesDirs) {
                 FileIo.deleteRecursively(classesDir)
             }
 
-            // 5) Thực hiện redivide trên mergeDir
+            // 5) Redivide merged smali
             val names = DexRedivision.redivide(root, ".rediv_merge/classes", limit) { stage, cur, total ->
                 progress("[$stage] ${root.name} ($cur/$total)")
             }
 
-            // 6) Xóa thư mục merge tạm
+            // 6) Clean up temp merge dir
             FileIo.deleteRecursively(File(root, ".rediv_merge"))
 
-            // 7) Đánh dấu các dex đã thay đổi
+            // 7) Rewrite dex_edited.json cleanly with only the newly redivided dex folders
+            val oldMap = DexEditedStore.read(root)
+            val version = oldMap.values.maxOfOrNull { it.version } ?: DexIo.DEFAULT_DEX_VERSION
+            val updatedMap = linkedMapOf<String, DexEditedEntry>()
             for (name in names) {
-                DexEditedStore.setEditedFlag(root, name, 1)
+                updatedMap[name] = DexEditedEntry(value = 1, version = version)
             }
+            DexEditedStore.write(root, updatedMap)
 
             totalRedivided += names.size
             LogSink.i("DexRedivision", "${root.name}: redivided → ${names.size} dex (${names.joinToString()})")
         }
 
-        progress("Dex Redivision hoàn tất — $totalRedivided dex")
-        LogSink.i("DexRedivision", "Hoàn tất: $totalRedivided dex trong ${roots.size} root(s)")
+        progress("Dex Redivision finished — $totalRedivided dex")
+        LogSink.i("DexRedivision", "Completed: $totalRedivided dex across ${roots.size} root(s)")
     }
 
     /**
@@ -135,6 +140,6 @@ object DexRedivisionScript : ActionScript {
     fun saveRedivisionLimit(workDir: File, limit: Int) {
         val configFile = File(workDir, "redivision_config.json")
         configFile.writeText(limit.toString())
-        LogSink.d("DexRedivision", "Đã lưu limit=$limit vào config")
+        LogSink.d("DexRedivision", "Saved limit=$limit to config")
     }
 }

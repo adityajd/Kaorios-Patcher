@@ -1,5 +1,8 @@
 package com.kaorios.patcher.domain.actions
 
+import com.kaorios.patcher.domain.actions.scripts.DisableSecureFlagScript
+import com.kaorios.patcher.domain.actions.scripts.HideDevOptionsScript
+import com.kaorios.patcher.domain.actions.scripts.RemoveInvokeCustomScript
 import com.kaorios.patcher.domain.actions.smali.AccessibilityManagerServicePatch
 import com.kaorios.patcher.domain.actions.smali.AppPkgManagerPatch
 import com.kaorios.patcher.domain.actions.smali.AppsFilterBasePatch
@@ -8,6 +11,7 @@ import com.kaorios.patcher.domain.actions.smali.ContentProviderTransportPatch
 import com.kaorios.patcher.domain.actions.smali.KeyStore2Patch
 import com.kaorios.patcher.domain.actions.smali.KeyStoreSecurityLevelPatch
 import com.kaorios.patcher.domain.actions.smali.KeystorePatch
+import com.kaorios.patcher.domain.actions.smali.NameValueCachePatch
 import com.kaorios.patcher.domain.actions.smali.SmaliOps
 import com.kaorios.patcher.domain.actions.smali.TargetPatcher
 import com.kaorios.patcher.domain.actions.smali.TargetStatus
@@ -355,5 +359,72 @@ class OfflinePatcherAndA17HooksTest {
         val rewritten = SmaliOps.canonicalizeParamAliases(sample, 5, 1)
         assertTrue(rewritten.contains("invoke-static/range {v0 .. v2}"))
         assertTrue(rewritten.contains("invoke-static {p0}"))
+    }
+
+    @Test
+    fun removeInvokeCustomHasUniqueOptionalOperations() {
+        val keys = RemoveInvokeCustomScript.operations.map { it.key }
+        assertEquals("Duplicate operation keys in RemoveInvokeCustomScript", keys.toSet().size, keys.size)
+        assertTrue(
+            "Every A15 invoke-custom op must be optional so A16/A17 builds do not abort",
+            RemoveInvokeCustomScript.operations.all { it.optional }
+        )
+    }
+
+    @Test
+    fun disableSecureFlagSupportsAndroid17CaptureDisplayAndIsIdempotent() {
+        val captureOps = DisableSecureFlagScript.operations.filter {
+            it.key.startsWith("services/WindowManagerService.captureDisplay")
+        }
+        assertTrue(captureOps.any { "ScreenCapture\$CaptureArgs" in it.methodSignature && it.optional })
+        assertTrue(captureOps.any { "ScreenCaptureInternal\$CaptureArgs" in it.methodSignature && it.optional })
+
+        val sampleBody = """
+            .method public captureDisplay(ILandroid/window/ScreenCaptureInternal${'$'}CaptureArgs;Landroid/window/ScreenCaptureInternal${'$'}ScreenCaptureListener;)V
+                .registers 11
+                invoke-static {}, Lcom/android/server/wm/WindowManagerServiceStub;->get()Lcom/android/server/wm/WindowManagerServiceStub;
+                move-result-object v5
+                iget-object v6, p0, Lcom/android/server/wm/WindowManagerService;->mRoot:Lcom/android/server/wm/RootWindowContainer;
+                invoke-interface {v5, v6, p1}, Lcom/android/server/wm/WindowManagerServiceStub;->notAllowCaptureDisplay(Lcom/android/server/wm/RootWindowContainer;I)Z
+                move-result v5
+                if-eqz v5, :cond_82
+                const/4 v3, 0x2
+                :cond_82
+                return-void
+            .end method
+        """.trimIndent()
+        val m = SmaliEngine.MutableMethod(sampleBody.lineSequence().first(), sampleBody.lineSequence().drop(1).dropLast(1).toMutableList())
+        assertTrue(DisableSecureFlagScript.patchCaptureDisplayMethod(m))
+        val rendered = m.render()
+        assertTrue(rendered.contains(".registers 12"))
+        assertTrue(rendered.contains("KaoriosHook;->isSecureFlag()Z"))
+        assertTrue(rendered.contains("const/4 v5, 0x0"))
+        assertEquals(false, DisableSecureFlagScript.patchCaptureDisplayMethod(m))
+    }
+
+    @Test
+    fun hideDevOptionsNameValueCacheProducesToolboxCompatibleHook() {
+        val nvcSmali = """
+            .class public Landroid/provider/Settings${'$'}NameValueCache;
+            .super Ljava/lang/Object;
+
+            .method public greylist getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;
+                .registers 6
+                .param p1, "cr"    # Landroid/content/ContentResolver;
+                .param p2, "name"    # Ljava/lang/String;
+                .param p3, "userId"    # I
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        val nvcOp = HideDevOptionsScript.operations.first {
+            it.key == "framework/Settings.NameValueCache.getStringForUser"
+        }
+        val afterHideDev = nvcOp.fileTransform!!.invoke(nvcSmali)
+        NameValueCachePatch.verify(afterHideDev)
+        // Re-running HideDevOptions or Toolbox206 must remain idempotent
+        assertEquals(afterHideDev, nvcOp.fileTransform!!.invoke(afterHideDev))
+        assertEquals(TargetStatus.ALREADY_PATCHED, TargetPatcher.apply("Settings\$NameValueCache.smali", afterHideDev).status)
     }
 }

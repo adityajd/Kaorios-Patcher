@@ -59,7 +59,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
     ): WorkSession = withContext(Dispatchers.IO) {
         progress(ctx.getString(R.string.build_progress_wiping_old), 0, input.inputs.size)
         val workDir = Workspace.newSessionDir(ctx, input.mode)
-        LogSink.section("Prepare", "workspace mới")
+        LogSink.section("Prepare", "new workspace")
         LogSink.detail("Prepare", workDir.absolutePath)
 
         val slots = mutableListOf<JarSlot>()
@@ -111,7 +111,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
         }
 
         WorkSession(mode = input.mode, workDir = workDir.absolutePath, slots = slots).also {
-            LogSink.section("Prepare", "sẵn sàng · ${slots.size} slot(s)")
+            LogSink.section("Prepare", "ready · ${slots.size} slot(s)")
         }
     }
 
@@ -186,7 +186,7 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
         val names = DexRedivision.redivide(dexDecompDir, "classes", limit) { stage, cur, total ->
             val label = when (stage) {
                 "Parse smali" -> ctx.getString(R.string.prepare_redivision_parse_smali)
-                "Phân phối dex" -> ctx.getString(R.string.prepare_redivision_allocate)
+                "Allocate dex buckets" -> ctx.getString(R.string.prepare_redivision_allocate)
                 "Move smali" -> ctx.getString(R.string.prepare_redivision_move)
                 else -> stage
             }

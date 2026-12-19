@@ -37,18 +37,18 @@ object Smali {
         val t0 = System.currentTimeMillis()
         LogSink.i(TAG, "assemble() start — root=${smaliRoot.absolutePath}, dexVersion=$dexVersion")
 
-        require(smaliRoot.isDirectory) { "smaliRoot không phải thư mục: $smaliRoot" }
+        require(smaliRoot.isDirectory) { "smaliRoot is not a directory: $smaliRoot" }
 
         val files = smaliRoot.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             .toList()
         LogSink.i(TAG, "  found ${files.size} .smali files")
-        if (files.isEmpty()) error("Không có file .smali nào dưới $smaliRoot")
+        if (files.isEmpty()) error("No .smali files found under $smaliRoot")
 
         // Sample 3 file để log (giúp trace nếu có file rỗng / sai path)
         files.take(3).forEach { LogSink.d(TAG, "  sample: ${it.absolutePath} (${it.length()}B)") }
         val zeroByte = files.firstOrNull { it.length() == 0L }
-        if (zeroByte != null) LogSink.w(TAG, "  WARN: có file .smali 0 bytes: ${zeroByte.absolutePath}")
+        if (zeroByte != null) LogSink.w(TAG, "  WARN: 0-byte .smali file: ${zeroByte.absolutePath}")
 
         val apiLvl = apiLevelForDexVersion(dexVersion)
         val tmpOut = File.createTempFile("kaorios_build_", ".dex", smaliRoot.parentFile ?: smaliRoot)
@@ -96,14 +96,14 @@ object Smali {
         if (!ok) {
             val size = tmpOut.length()
             tmpOut.delete()
-            error("Smali.assemble() trả false — có lỗi smali (xem log dòng có tag smali). tmpSize=${size}B")
+            error("Smali.assemble() returned false — smali error (check logcat/log lines with tag 'smali'). tmpSize=${size}B")
         }
 
         val bytes = tmpOut.readBytes()
         tmpOut.delete()
         val dt = System.currentTimeMillis() - t0
         LogSink.i(TAG, "assemble OK — output ${bytes.size} bytes in ${dt}ms")
-        if (bytes.isEmpty()) error("Smali assemble tạo file 0 bytes.")
+        if (bytes.isEmpty()) error("Smali assemble produced a 0-byte dex.")
         return bytes
     }
 
@@ -119,7 +119,7 @@ object Smali {
             LogSink.d(TAG, "    [$i] ${methodSig(m)}")
         }
 
-        if (candidates.isEmpty()) error("Class com.android.tools.smali.smali.Smali không có method assemble")
+        if (candidates.isEmpty()) error("Class com.android.tools.smali.smali.Smali has no assemble method")
 
         var lastError: Throwable? = null
         for (m in candidates) {
@@ -137,7 +137,7 @@ object Smali {
                 else -> null
             }
             if (variant == null) {
-                LogSink.d(TAG, "    skip ${methodSig(m)} — không match signature đã biết")
+                LogSink.d(TAG, "    skip ${methodSig(m)} — unknown signature")
                 continue
             }
             LogSink.i(TAG, "  calling Smali.assemble(${variant.first}) with ${paths.size} paths…")
@@ -146,11 +146,11 @@ object Smali {
                 return when (result) {
                     is Boolean -> result
                     null -> {
-                        LogSink.w(TAG, "  assemble() trả null (void method?) — giả định OK")
+                        LogSink.w(TAG, "  assemble() returned null (void method?) — assuming OK")
                         true
                     }
                     else -> {
-                        LogSink.w(TAG, "  assemble() trả ${result.javaClass.simpleName} — giả định OK")
+                        LogSink.w(TAG, "  assemble() returned ${result.javaClass.simpleName} — assuming OK")
                         true
                     }
                 }
@@ -161,7 +161,7 @@ object Smali {
             }
         }
         if (lastError != null) throw lastError
-        error("Không tìm thấy variant Smali.assemble(SmaliOptions, List<String>|String[]) tương thích")
+        error("No compatible Smali.assemble(SmaliOptions, List<String>|String[]) variant found")
     }
 
     private fun methodSig(m: Method): String {

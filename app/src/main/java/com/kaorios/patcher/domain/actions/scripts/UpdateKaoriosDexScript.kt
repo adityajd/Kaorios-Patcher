@@ -48,15 +48,15 @@ object UpdateKaoriosDexScript : ActionScript {
         progress: (String) -> Unit
     ) {
         val frameworkRoot = roots.firstOrNull { it.name.startsWith("framework") }
-            ?: error("Update Kaorios Dex cần framework root trong workspace")
+            ?: error("Update Kaorios Dex requires framework root in workspace")
         val tag = UpdateKaoriosDexConfig.currentTag.ifBlank { KaoriosPayloadAssets.OFFLINE_TAG }
-        progress("Trích xuất payload dex offline ($tag)…")
+        progress("Extracting offline dex payload ($tag)…")
         LogSink.detail("UpdateKaoriosDex", "offline dex · $tag")
 
         val dexFile = KaoriosPayloadAssets.extractPayloadDex(ctx, File(workDir, ".payload_cache"))
 
-        // === Step 1: xóa folder kaorios/kousei ở mọi classesN ===
-        progress("Xóa các thư mục kaorios/kousei cũ…")
+        // Step 1: remove old kaorios/kousei folders across all classesN
+        progress("Removing old kaorios/kousei folders…")
         var totalDeleted = 0
         for (root in roots) {
             val classesDirs = root.listFiles()
@@ -72,28 +72,27 @@ object UpdateKaoriosDexScript : ActionScript {
                     totalDeleted++
                     LogSink.d("UpdateKaoriosDex", "deleted folder: ${v.absolutePath}")
                 }
-                // Dex chứa folder bị xóa → mark dirty.
                 DexEditedStore.setEditedFlag(root, cd.name, 1)
             }
         }
-        progress("Đã xóa $totalDeleted thư mục")
+        progress("Removed $totalDeleted folder(s)")
         LogSink.detail("UpdateKaoriosDex", "deleted $totalDeleted folder(s) named kaorios/kousei")
 
-        // === Step 2: prune classesN rỗng (không còn smali) ===
-        progress("Dọn classesN rỗng…")
+        // Step 2: prune empty classesN
+        progress("Pruning empty classesN folders…")
         val pruned = ClassesCleanup.pruneEmpty(roots)
         if (pruned > 0) {
-            progress("Đã loại $pruned classesN rỗng khỏi workspace")
+            progress("Pruned $pruned empty classesN folder(s) from workspace")
             LogSink.detail("UpdateKaoriosDex", "pruned $pruned empty classesN dir(s)")
         }
 
-        // === Step 3: import dex mới vào framework ===
-        progress("Import dex vào ${frameworkRoot.name}…")
+        // Step 3: import new dex into framework
+        progress("Importing dex into ${frameworkRoot.name}…")
         val imported = ImportDexUseCase(ctx).invoke(frameworkRoot, dexFile, ownsFile = false)
         LogSink.detail("UpdateKaoriosDex", "import OK → $imported")
 
-        // Lưu tag vào ActionState để Build module sau đó pick đúng zip.
+        // Save tag in ActionState so Build module picks matching metadata
         ActionState.setScriptTag(workDir, ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX, tag)
-        progress("Update Kaorios Dex xong → $imported (tag $tag đã ghi nhận)")
+        progress("Update Kaorios Dex complete → $imported (tag $tag recorded)")
     }
 }

@@ -45,7 +45,7 @@ object Smali2Java {
         primaryTypeHint: String? = null
     ): Result {
         val nonBlank = smaliTexts.filter { it.isNotBlank() }
-        if (nonBlank.isEmpty()) error("Không có nội dung smali nào để dịch.")
+        if (nonBlank.isEmpty()) error("No smali content to decompile.")
         LogSink.i(TAG, "translate start: ${nonBlank.size} smali input(s), dexVersion=$dexVersion, hint=$primaryTypeHint")
 
         val tmpDex = File.createTempFile("kaorios_s2j_", ".dex")
@@ -73,15 +73,15 @@ object Smali2Java {
                     LogSink.w(TAG, "  compile [$i] FAILED, skip: ${t.message}", t)
                 }
             }
-            if (classDefs.isEmpty()) error("Không compile được smali nào.")
+            if (classDefs.isEmpty()) error("Could not compile any smali class.")
 
-            // 2) DexPool intern tất cả → ghi file dex
+            // 2) DexPool intern all -> write temp dex
             val pool = DexPool(opcodes)
             classDefs.forEach { pool.internClass(it) }
             pool.writeTo(FileDataStore(tmpDex))
             val dexSize = tmpDex.length()
             LogSink.i(TAG, "DexPool merged -> ${tmpDex.absolutePath} (${dexSize}B, ${classDefs.size} classes)")
-            if (dexSize <= 0L) error("Dex tạm 0 bytes.")
+            if (dexSize <= 0L) error("Temporary dex is 0 bytes.")
 
             val verifyCount = runCatching {
                 DexBackedDexFile.fromInputStream(opcodes, ByteArrayInputStream(tmpDex.readBytes()))
@@ -114,15 +114,15 @@ object Smali2Java {
             LogSink.i(TAG, "jadx classes = ${classes.size}")
             if (classes.isEmpty()) {
                 val internal = dumpInternalClassCount(decompiler)
-                error("jadx không trả class nào (internal=$internal). Xem log chi tiết.")
+                error("jadx returned no classes (internal=$internal). Check log for details.")
             }
 
-            // 5) Chọn primary class theo hint (nếu có), fallback class đầu tiên.
+            // 5) Select primary class by hint or first class
             val primary = selectPrimary(classes, primaryTypeHint)
             LogSink.i(TAG, "decompile primary=${primary.fullName} (rawName=${primary.rawName})")
             primary.decompile()
             val code = primary.code ?: ""
-            if (code.isBlank()) error("jadx trả code rỗng cho ${primary.fullName}.")
+            if (code.isBlank()) error("jadx returned empty code for ${primary.fullName}.")
             LogSink.i(TAG, "decompile OK — codeLen=${code.length}")
             return Result(code, classes.size, primary.rawName ?: primary.fullName)
         } catch (t: Throwable) {
