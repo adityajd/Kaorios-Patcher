@@ -125,24 +125,29 @@ class KaoriosMcpTest {
             val reply = authed.inputStream.bufferedReader().readText()
             assertTrue(reply.contains("v2.0.6.4"))
 
-            val evilOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
-                setRequestProperty("Origin", "https://evil.example")
+            fun rawGetHealth(origin: String?): String {
+                java.net.Socket("127.0.0.1", boundPort).use { sock ->
+                    sock.soTimeout = 5000
+                    val originLine = if (origin != null) "Origin: $origin\r\n" else ""
+                    val req = "GET /health HTTP/1.1\r\nHost: 127.0.0.1:$boundPort\r\n${originLine}Connection: close\r\n\r\n"
+                    sock.getOutputStream().write(req.toByteArray(Charsets.UTF_8))
+                    sock.getOutputStream().flush()
+                    return sock.getInputStream().bufferedReader(Charsets.UTF_8).readText()
+                }
             }
-            assertEquals(200, evilOrigin.responseCode)
-            assertNull(evilOrigin.getHeaderField("Access-Control-Allow-Origin"))
 
-            val nullOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
-                setRequestProperty("Origin", "null")
-            }
-            assertEquals(200, nullOrigin.responseCode)
-            assertNull(nullOrigin.getHeaderField("Access-Control-Allow-Origin"))
+            val evilResp = rawGetHealth("https://evil.example")
+            assertTrue(evilResp.startsWith("HTTP/1.1 200"))
+            assertFalse(evilResp.contains("Access-Control-Allow-Origin", ignoreCase = true))
 
-            val loopbackOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
-                setRequestProperty("Origin", "http://127.0.0.1:3000")
-            }
-            assertEquals(200, loopbackOrigin.responseCode)
-            assertEquals("http://127.0.0.1:3000", loopbackOrigin.getHeaderField("Access-Control-Allow-Origin"))
-            assertEquals("Origin", loopbackOrigin.getHeaderField("Vary"))
+            val nullResp = rawGetHealth("null")
+            assertTrue(nullResp.startsWith("HTTP/1.1 200"))
+            assertFalse(nullResp.contains("Access-Control-Allow-Origin", ignoreCase = true))
+
+            val loopbackResp = rawGetHealth("http://127.0.0.1:3000")
+            assertTrue(loopbackResp.startsWith("HTTP/1.1 200"))
+            assertTrue(loopbackResp.contains("Access-Control-Allow-Origin: http://127.0.0.1:3000\r\n"))
+            assertTrue(loopbackResp.contains("Vary: Origin\r\n"))
         } finally {
             server.stop()
         }

@@ -111,7 +111,7 @@ class SmaliPatchersAndRemoveHooksTest {
 
             val m = toMutable(
                 """
-                .method public calc(I)I
+                .method public static calc(I)I
                     .registers 16
                     $op p0, p0, 0x3
                     return p0
