@@ -35,7 +35,8 @@ object JarArchiver {
         maxTotalBytes: Long = MAX_EXTRACT_TOTAL_BYTES
     ): Int {
         FileIo.ensureDir(outDir)
-        val rootPath = outDir.canonicalFile.toPath().normalize()
+        val rootDir = outDir.canonicalFile
+        val rootPath = rootDir.toPath().normalize()
         val symlinkNames = findUnixSymlinkEntries(src)
         var count = 0
         var totalBytes = 0L
@@ -52,12 +53,12 @@ object JarArchiver {
                 if (count > maxEntries) {
                     throw IllegalStateException("ZIP entry count exceeds limit ($maxEntries): ${src.name}")
                 }
-                val dest = File(outDir, safeRel)
+                val dest = File(rootDir, safeRel)
                 val destAbs = dest.toPath().toAbsolutePath().normalize()
                 if (!destAbs.startsWith(rootPath) || destAbs == rootPath) {
                     throw SecurityException("Refusing zip-slip entry: $rawName")
                 }
-                assertNoSymlinkBetween(outDir, dest)
+                assertNoSymlinkBetween(rootDir, dest)
                 val destCanonical = dest.canonicalFile.toPath().normalize()
                 if (!destCanonical.startsWith(rootPath) || destCanonical == rootPath) {
                     throw SecurityException("Refusing zip-slip entry (canonical escape): $rawName")
@@ -66,7 +67,7 @@ object JarArchiver {
                     FileIo.ensureDir(dest)
                 } else {
                     dest.parentFile?.let { parent ->
-                        assertNoSymlinkBetween(outDir, parent)
+                        assertNoSymlinkBetween(rootDir, parent)
                         val parentCanonical = parent.canonicalFile.toPath().normalize()
                         if (!parentCanonical.startsWith(rootPath)) {
                             throw SecurityException("Refusing zip-slip parent directory: $rawName")
