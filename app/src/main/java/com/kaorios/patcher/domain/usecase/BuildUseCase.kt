@@ -289,7 +289,7 @@ class BuildUseCase(private val ctx: Context) {
     /**
      * Đóng module Magisk/KernelSU offline từ `assets/module-template` + native `.so` nhúng trong
      * `assets/kaorios-payload/system/...`; `module.prop` mang version payload, `system/framework/<name>.jar`
-     * là các jar vừa build. Khi [toolboxApk] được cung cấp, APK và thư viện `lib/<abi>/*.so` được
+     * là các jar vừa build. Khi [toolboxApk] được cung cấp, APK và thư viện native trong `lib/<abi>/` được
      * nhúng vào `system/priv-app/KaoriosToolbox/`.
      */
     private fun buildModuleZip(
