@@ -24,6 +24,7 @@ import java.util.Locale
 object LogSink {
     private const val TAG_ROOT = "KaoriosPatcher"
     private const val MAX_UI_LINES = 5000
+    internal const val MAX_BUFFER_CHARS = 512 * 1024 // 512 KiB for ASCII logs (<= 1 MiB UTF-16)
     private val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val buffer = StringBuilder()
     private val _lines = MutableStateFlow<List<String>>(emptyList())
@@ -75,6 +76,7 @@ object LogSink {
             }
         }
         buffer.append(line).append('\n')
+        trimBufferIfNeeded()
         val snapshot = _lines.value
         val newList = if (snapshot.size > MAX_UI_LINES) snapshot.drop(500) + line else snapshot + line
         _lines.value = newList
@@ -86,6 +88,14 @@ object LogSink {
                 else -> Log.i("$TAG_ROOT/$tag", msg, t)
             }
         }
+    }
+
+    private fun trimBufferIfNeeded() {
+        val overflow = buffer.length - MAX_BUFFER_CHARS
+        if (overflow <= 0) return
+        val nextNewline = buffer.indexOf("\n", overflow)
+        val cutIndex = if (nextNewline in 0 until buffer.length - 1) nextNewline + 1 else overflow
+        buffer.delete(0, cutIndex.coerceAtMost(buffer.length))
     }
 
     fun i(tag: String, msg: String) = append("I", tag, msg)

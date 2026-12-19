@@ -24,10 +24,11 @@ object KeystorePatch {
     // ==================================================================
 
     fun patchGenerator(content: String, update: Boolean = false): Pair<String, Boolean> {
+        val nl = if ("\r\n" in content) "\r\n" else "\n"
         // Neo theo dòng `.method`, không theo signature trần: signature cũng xuất hiện
         // trong call site và có thể đứng trước định nghĩa trong file.
         val anchor = Regex(
-            "(?m)^\\.method[^\\n]* " + Regex.escape("generateKeyPair()Ljava/security/KeyPair;") + "[ \\t]*$"
+            "(?m)^\\.method[^\\r\\n]* " + Regex.escape("generateKeyPair()Ljava/security/KeyPair;") + "[ \\t\\r]*$"
         ).find(content) ?: error("generateKeyPair() anchor method not found in KeyPairGeneratorSpi")
         val start = anchor.range.first
         val end = content.indexOf(".end method", start).also {
@@ -40,18 +41,19 @@ object KeystorePatch {
             try {
                 verifyGenerator(content)
                 return content to false
-            } catch (e: IllegalArgumentException) {
+            } catch (e: RuntimeException) {
+                if (e !is IllegalArgumentException && e !is IllegalStateException) throw e
                 if (!update) throw e
             }
             // Gỡ block hook cũ (chỉ khi nó sở hữu local cuối) rồi patch lại từ đầu.
             val hookRe = Regex(
-                "(?m)^[ \\t]*invoke-static(?:/range)?[^\\n]*KaoriosHook;->initGenerateSoftwareKeyPair[^\\n]*\\n" +
-                    "[ \\t]*move-result-object\\s+[vp]\\d+\\n" +
-                    "(?:\\s*\\n)*" +
-                    "[ \\t]*if-eqz[^\\n]*\\n" +
-                    "[ \\t]*return-object\\s+[vp]\\d+\\n" +
-                    "(?:\\s*\\n)*" +
-                    "[ \\t]*:cond_kaorios_gen_stock[^\\n]*\\n?"
+                "(?m)^[ \\t]*invoke-static(?:/range)?[^\\r\\n]*KaoriosHook;->initGenerateSoftwareKeyPair[^\\r\\n]*\\r?\\n" +
+                    "[ \\t]*move-result-object\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:\\s*\\r?\\n)*" +
+                    "[ \\t]*if-eqz[^\\r\\n]*\\r?\\n" +
+                    "[ \\t]*return-object\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:\\s*\\r?\\n)*" +
+                    "[ \\t]*:cond_kaorios_gen_stock[^\\r\\n]*(?:\\r?\\n)?"
             )
             val strippedBody = removeLegacyRegisterHook(methodBody, hookRe, 1)
             val strippedContent = content.substring(0, start) + strippedBody + content.substring(end)
@@ -63,24 +65,20 @@ object KeystorePatch {
         if ("->initGenerateSoftwareKeyPair(Ljava/lang/Object;)Ljava/security/KeyPair;" in methodBody) {
             val vendorGenHookRe = Regex(
                 "(?m)^[ \\t]*invoke-static(?:/range)?\\s*\\{p0(?:\\s*\\.\\.\\s*p0)?\\},\\s*" +
-                    "L[^\\s;]+;->initGenerateSoftwareKeyPair\\(Ljava/lang/Object;\\)Ljava/security/KeyPair;[^\\n]*\\n" +
-                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
-                    "[ \\t]*move-result-object\\s+[vp]\\d+\\n" +
-                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
-                    "[ \\t]*if-eqz[^\\n]*\\n" +
-                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
-                    "[ \\t]*return-object\\s+[vp]\\d+\\n" +
-                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
-                    "[ \\t]*:[\\w$]+[^\\n]*\\n?"
+                    "L[^\\s;]+;->initGenerateSoftwareKeyPair\\(Ljava/lang/Object;\\)Ljava/security/KeyPair;[^\\r\\n]*\\r?\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
+                    "[ \\t]*move-result-object\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
+                    "[ \\t]*if-eqz[^\\r\\n]*\\r?\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
+                    "[ \\t]*return-object\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
+                    "[ \\t]*:[\\w$]+[^\\r\\n]*(?:\\r?\\n)?"
             )
             if (vendorGenHookRe.findAll(methodBody).count() == 1) {
-                val strippedBody = runCatching {
-                    removeLegacyRegisterHook(methodBody, vendorGenHookRe, 1)
-                }.getOrNull()
-                if (strippedBody != null) {
-                    val strippedContent = content.substring(0, start) + strippedBody + content.substring(end)
-                    return patchGenerator(strippedContent, update = false)
-                }
+                val strippedBody = removeLegacyRegisterHook(methodBody, vendorGenHookRe, 1)
+                val strippedContent = content.substring(0, start) + strippedBody + content.substring(end)
+                return patchGenerator(strippedContent, update = false)
             }
         }
 
@@ -115,9 +113,10 @@ object KeystorePatch {
 
         // Directive trong `body` có thể đã lệch offset so với `match` sau khi canonicalize;
         // tìm lại để chèn đúng chỗ.
-        val newDirective = REGISTER_DIRECTIVE.find(body)!!
-        val inject = "\n    $invokeStr\n    move-result-object $vTarget\n\n" +
-            "    if-eqz $vTarget, $label\n    return-object $vTarget\n\n    $label\n"
+        val newDirective = REGISTER_DIRECTIVE.find(body)
+            ?: error("register directive missing after canonicalization in generateKeyPair")
+        val inject = "$nl    $invokeStr$nl    move-result-object $vTarget$nl$nl" +
+            "    if-eqz $vTarget, $label$nl    return-object $vTarget$nl$nl    $label$nl"
         val entry = generatorEntryOffset(body, newDirective.range.last + 1)
         val newBody = body.substring(0, newDirective.range.first) +
             ".$directive $newReg" +
@@ -170,9 +169,10 @@ object KeystorePatch {
     // ==================================================================
 
     private fun patchCertificateChain(content: String): Pair<String, Boolean> {
+        val nl = if ("\r\n" in content) "\r\n" else "\n"
         val anchor = Regex(
-            "(?m)^\\.method[^\\n]* engineGetCertificateChain\\(Ljava/lang/String;\\)" +
-                "\\[Ljava/security/cert/Certificate;[ \\t]*$"
+            "(?m)^\\.method[^\\r\\n]* engineGetCertificateChain\\(Ljava/lang/String;\\)" +
+                "\\[Ljava/security/cert/Certificate;[ \\t\\r]*$"
         ).find(content) ?: error("engineGetCertificateChain anchor method not found in KeyStoreSpi")
         val start = anchor.range.first
         val end = content.indexOf(".end method", start).also {
@@ -180,7 +180,7 @@ object KeystorePatch {
         }
 
         val methodBody = content.substring(start, end)
-        val debugGap = "(?:\\s*\\.(?:line|local|end local|restart local|param)[^\\n]*\\n|\\s*\\n)*\\s*"
+        val debugGap = "(?:\\s*\\.(?:line|local|end local|restart local|param)[^\\r\\n]*\\r?\\n|\\s*\\r?\\n)*\\s*"
 
         val regMatch = REGISTER_DIRECTIVE.find(methodBody)
             ?: error("engineGetCertificateChain register directive not found")
@@ -263,12 +263,12 @@ object KeystorePatch {
         // Gỡ hook CertificateChainIfNeeded của ROM/mod khác (vd: NTHooks) nếu đang nằm giữa aput-object và return-object.
         val vendorHookPattern = Regex(
             "(?<prefix>aput-object\\s+[vp]\\d+,\\s*(?<array>[vp]\\d+),\\s*[vp]\\d+" +
-                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*)" +
+                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*)" +
                 "[ \\t]*invoke-static(?:/range)?\\s*\\{[^}]*\\}\\s*,\\s*" +
                 "L[^\\s;]+;->CertificateChainIfNeeded\\([^)]*\\)\\[Ljava/security/cert/Certificate;" +
-                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
-                "[ \\t]*move-result-object\\s+\\k<array>\\s*\\n" +
-                "(?<suffix>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*" +
+                "(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
+                "[ \\t]*move-result-object\\s+\\k<array>[ \\t]*\\r?\\n" +
+                "(?<suffix>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*" +
                 "[ \\t]*return-object\\s+\\k<array>)"
         )
         val normalizedBody = vendorHookPattern.replace(methodBody) { match ->
@@ -279,13 +279,14 @@ object KeystorePatch {
         // Chèn ở leaf ngay trước return đó; aput-object trong vòng lặp không an toàn.
         val pattern = Regex(
             "(?<aput>aput-object\\s+[vp]\\d+,\\s*(?<array>[vp]\\d+),\\s*[vp]\\d+)" +
-                "(?<gap>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\n]*\\n|[ \\t]*\\n)*)" +
+                "(?<gap>(?:[ \\t]*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|[ \\t]*\\r?\\n)*)" +
                 "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
         )
         val matches = pattern.findAll(normalizedBody).toList()
         require(matches.isNotEmpty()) { "engineGetCertificateChain: leaf-array return not found" }
 
-        val returns = Regex("\\breturn-object\\s+([vp]\\d+)").findAll(normalizedBody)
+        val returns = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+            .findAll(normalizedBody)
             .map { it.groupValues[1] }.toList()
         if (returns.size == 3 && matches.size == 1) {
             val nullReg = returns[0]
@@ -308,7 +309,7 @@ object KeystorePatch {
             require(physical(array) <= 15) {
                 "engineGetCertificateChain: chain register exceeds non-range invoke limit"
             }
-            val inject = "invoke-static {p0, p1, $array}, $CHAIN_THREE_ARG\n    move-result-object $array\n    "
+            val inject = "invoke-static {p0, p1, $array}, $CHAIN_THREE_ARG$nl    move-result-object $array$nl    "
             val retStart = match.groups["ret"]!!.range.first
             newBody = newBody.substring(0, retStart) + inject + newBody.substring(retStart)
         }
@@ -317,9 +318,10 @@ object KeystorePatch {
 
     fun patchSpi(content: String, update: Boolean = false): Pair<String, Boolean> {
         val (chainPatched, chainChanged) = patchCertificateChain(content)
+        val nl = if ("\r\n" in chainPatched) "\r\n" else "\n"
 
         val signature = "engineGetCertificate(Ljava/lang/String;)Ljava/security/cert/Certificate;"
-        val anchor = Regex("(?m)^\\.method[^\\n]* " + Regex.escape(signature) + "[ \\t]*$")
+        val anchor = Regex("(?m)^\\.method[^\\r\\n]* " + Regex.escape(signature) + "[ \\t\\r]*$")
             .find(chainPatched) ?: error("engineGetCertificate anchor method not found in KeyStoreSpi")
         val start = anchor.range.first
         val end = chainPatched.indexOf(".end method", start).also {
@@ -348,15 +350,15 @@ object KeystorePatch {
         val label = SmaliOps.uniqueLabel(":kaorios_certificate_stock", body)
         val inject = "    invoke-virtual/range {p0 .. p1}, " +
             "Landroid/security/keystore2/AndroidKeyStoreSpi;->engineGetCertificateChain" +
-            "(Ljava/lang/String;)[Ljava/security/cert/Certificate;\n" +
-            "    move-result-object v0\n" +
-            "    if-eqz v0, $label\n" +
-            "    array-length v1, v0\n" +
-            "    if-eqz v1, $label\n" +
-            "    const/4 v1, 0x0\n" +
-            "    aget-object v0, v0, v1\n" +
-            "    return-object v0\n" +
-            "    $label\n"
+            "(Ljava/lang/String;)[Ljava/security/cert/Certificate;$nl" +
+            "    move-result-object v0$nl" +
+            "    if-eqz v0, $label$nl" +
+            "    array-length v1, v0$nl" +
+            "    if-eqz v1, $label$nl" +
+            "    const/4 v1, 0x0$nl" +
+            "    aget-object v0, v0, v1$nl" +
+            "    return-object v0$nl" +
+            "    $label$nl"
 
         val newBody = body.substring(0, injectAt) + inject + body.substring(injectAt)
         val patched = chainPatched.substring(0, start) + newBody + chainPatched.substring(end)
@@ -369,7 +371,8 @@ object KeystorePatch {
             "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
             "AndroidKeyStoreSpi"
         )
-        val returns = Regex("return-object\\s+([vp]\\d+)").findAll(body).map { it.groupValues[1] }.toList()
+        val returns = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+            .findAll(body).map { it.groupValues[1] }.toList()
         val returnCount = returns.size
         val hookCount = Regex(Regex.escape("KaoriosHook;->CertificateChainIfNeeded")).findAll(body).count()
 
@@ -436,13 +439,13 @@ object KeystorePatch {
     // ==================================================================
 
     fun extractMethodBody(content: String, methodAnchor: String, label: String): String {
-        val anchor = Regex("(?m)^\\.method[^\\n]* " + Regex.escape(methodAnchor) + "[ \\t]*$").find(content)
+        val anchor = Regex("(?m)^\\.method[^\\r\\n]* " + Regex.escape(methodAnchor) + "[ \\t\\r]*$").find(content)
             ?: error("$label: method anchor '$methodAnchor' not found")
+        val endRe = Regex("(?m)^[ \\t]*\\.end method[ \\t\\r]*(?:\\r?\\n|$)")
         val start = anchor.range.first
-        val end = content.indexOf(".end method", start).also {
-            require(it != -1) { "$label: unterminated method at '$methodAnchor'" }
-        }
-        return content.substring(start, end)
+        val endMatch = endRe.find(content, anchor.range.last + 1)
+            ?: error("$label: unterminated method at '$methodAnchor'")
+        return content.substring(start, content.indexOf(".end method", endMatch.range.first))
     }
 
     /** Vị trí instruction đầu tiên sau metadata tham số và annotation. */

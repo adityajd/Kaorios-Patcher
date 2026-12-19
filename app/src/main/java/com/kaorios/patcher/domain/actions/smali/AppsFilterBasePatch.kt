@@ -13,13 +13,14 @@ object AppsFilterBasePatch {
     private const val PKG_STATE_INTERNAL_DESC = "Lcom/android/server/pm/pkg/PackageStateInternal;"
     private const val LABEL = ":cond_kaorios_af_stock"
 
-    private val CLASS_RE = Regex("(?m)^\\s*\\.class\\b[^\\r\\n]*Lcom/android/server/pm/AppsFilterBase;[ \\t\\r]*$")
+    private val CLASS_RE = Regex("(?m)^[ \\t]*\\.class\\b[^\\r\\n]*Lcom/android/server/pm/AppsFilterBase;[ \\t\\r]*$")
     private val METHOD_RE = Regex(
         "(?m)^\\.method[^\\r\\n]*[ \\t]shouldFilterApplication" +
             "\\(Lcom/android/server/pm/(?:pkg|snapshot)/PackageDataSnapshot;ILjava/lang/Object;" +
-            "Lcom/android/server/pm/pkg/PackageStateInternal;I\\)Z[ \\t]*(?:\\r?\\n|$)"
+            "Lcom/android/server/pm/pkg/PackageStateInternal;I\\)Z[ \\t\\r]*(?:\\r?\\n|$)"
     )
-    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t]*(?:\\r?\\n|$)")
+    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t\\r]*(?:\\r?\\n|$)")
+    private val DIRECTIVE_RE = Regex("(?m)^[ \\t]*\\.(locals|registers)[ \\t]+(\\d+)[ \\t\\r]*$")
 
     private fun methodSpan(text: String): Pair<Int, Int> {
         val matches = METHOD_RE.findAll(text).toList()
@@ -73,13 +74,47 @@ object AppsFilterBasePatch {
         require(CLASS_RE.containsMatchIn(text)) { "expected AppsFilterBase class" }
         val (start, end) = methodSpan(text)
         val body = text.substring(start, end)
-        val inBody = body.split(HOOK_TARGET).size - 1
-        val inFile = text.split(HOOK_TARGET).size - 1
+        val codeBody = body.lineSequence().joinToString("\n") { SmaliOps.stripData(it) }
+        val codeText = text.lineSequence().joinToString("\n") { SmaliOps.stripData(it) }
+        val inBody = codeBody.split(HOOK_TARGET).size - 1
+        val inFile = codeText.split(HOOK_TARGET).size - 1
         require(inBody == 1 && inFile == 1) {
             "AppsFilterBase: expected exactly 1 $HOOK_TARGET hook"
         }
-        require("const/16 v" in body && "return v" in body) {
-            "AppsFilterBase: missing fail-closed true return path"
+
+        val directive = DIRECTIVE_RE.find(codeBody)
+            ?: error("AppsFilterBase: missing .locals/.registers directive")
+        val declared = directive.groupValues[2].toInt()
+        val localsCount = declared - (if (directive.groupValues[1] == "registers") 6 else 0)
+        val scratch = localsCount - 3
+        val base = scratch - 6
+        require(base >= 0 && scratch + 2 <= 255) {
+            "AppsFilterBase: invalid hook register frame"
+        }
+
+        val seqRe = Regex(
+            "if-eqz\\s+v${base + 4},\\s*(:[A-Za-z0-9_$]+)" +
+                "\\s+invoke-interface/range\\s*\\{v${base + 4}\\s*\\.\\.\\s*v${base + 4}\\},\\s*" +
+                Regex.escape("$PKG_STATE_INTERNAL_DESC->getPackageName()Ljava/lang/String;") +
+                "\\s+move-result-object\\s+v${scratch + 1}" +
+                "\\s+if-eqz\\s+v${scratch + 1},\\s*\\1" +
+                "\\s+move/16\\s+v$scratch,\\s*v${base + 2}" +
+                "\\s+invoke-interface/range\\s*\\{v${base + 4}\\s*\\.\\.\\s*v${base + 4}\\},\\s*" +
+                Regex.escape("$PKG_STATE_INTERNAL_DESC->isSystem()Z") +
+                "\\s+move-result\\s+v${scratch + 2}" +
+                "\\s+invoke-static/range\\s*\\{v$scratch\\s*\\.\\.\\s*v${scratch + 2}\\},\\s*" +
+                Regex.escape(HOOK_TARGET) +
+                "\\s+move-result\\s+v$scratch" +
+                "\\s+if-eqz\\s+v$scratch,\\s*\\1" +
+                "\\s+const/16\\s+v$scratch,\\s*0x1" +
+                "\\s+return\\s+v$scratch" +
+                "\\s+\\1\\b"
+        )
+        val match = seqRe.find(codeBody)
+            ?: error("AppsFilterBase: hook sequence does not match exact fail-closed return structure")
+        val label = match.groupValues[1]
+        require(Regex("(?m)^[ \\t]*${Regex.escape(label)}[ \\t\\r]*$").findAll(codeBody).count() == 1) {
+            "AppsFilterBase: duplicate branch label $label"
         }
     }
 }

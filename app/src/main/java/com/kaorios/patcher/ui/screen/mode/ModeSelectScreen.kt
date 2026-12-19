@@ -36,6 +36,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -53,7 +54,9 @@ import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.mcp.McpServerController
 import com.kaorios.patcher.mcp.McpSetupHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -158,10 +161,18 @@ fun ModeSelectScreen(
                         )
                     }
                     val localEndpoint = "http://127.0.0.1:${prefs.mcpPort}/mcp"
-                    val lanEndpoint = if (prefs.mcpLanAccess) {
-                        McpServerController.detectLanIp()?.let { "http://$it:${prefs.mcpPort}/mcp" }
-                    } else {
-                        null
+                    val lanEndpoint by produceState<String?>(
+                        initialValue = null,
+                        key1 = prefs.mcpLanAccess,
+                        key2 = prefs.mcpPort
+                    ) {
+                        value = if (prefs.mcpLanAccess) {
+                            withContext(Dispatchers.IO) {
+                                McpServerController.detectLanIp()?.let { "http://$it:${prefs.mcpPort}/mcp" }
+                            }
+                        } else {
+                            null
+                        }
                     }
                     val activeEndpoint = mcpState.lanUrl ?: lanEndpoint ?: localEndpoint
                     IconButton(onClick = {

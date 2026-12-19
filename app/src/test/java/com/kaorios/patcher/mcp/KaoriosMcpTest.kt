@@ -1,5 +1,6 @@
 package com.kaorios.patcher.mcp
 
+import com.kaorios.patcher.editor.SmaliParse
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -7,11 +8,18 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
 
 class KaoriosMcpTest {
 
@@ -113,10 +121,206 @@ class KaoriosMcpTest {
                 outputStream.write("""{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"patcher_status","arguments":{}}}""".toByteArray())
             }
             assertEquals(200, authed.responseCode)
+            assertNull(authed.getHeaderField("Access-Control-Allow-Origin"))
             val reply = authed.inputStream.bufferedReader().readText()
             assertTrue(reply.contains("v2.0.6.4"))
+
+            val evilOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Origin", "https://evil.example")
+            }
+            assertEquals(200, evilOrigin.responseCode)
+            assertNull(evilOrigin.getHeaderField("Access-Control-Allow-Origin"))
+
+            val nullOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Origin", "null")
+            }
+            assertEquals(200, nullOrigin.responseCode)
+            assertNull(nullOrigin.getHeaderField("Access-Control-Allow-Origin"))
+
+            val loopbackOrigin = (URL("http://127.0.0.1:$boundPort/health").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Origin", "http://127.0.0.1:3000")
+            }
+            assertEquals(200, loopbackOrigin.responseCode)
+            assertEquals("http://127.0.0.1:3000", loopbackOrigin.getHeaderField("Access-Control-Allow-Origin"))
+            assertEquals("Origin", loopbackOrigin.getHeaderField("Vary"))
         } finally {
             server.stop()
+        }
+    }
+
+    @Test
+    fun mcpHttpServerRequiresNonEmptyTokenAndConstantTimeAuth() {
+        val handler = McpHandler(FakeBackend())
+        try {
+            McpHttpServer(handler = handler, host = "0.0.0.0", port = 0, authToken = "   ")
+            fail("Expected IllegalArgumentException for blank token")
+        } catch (_: IllegalArgumentException) {
+            // expected
+        }
+
+        val t1 = McpHttpServer.generateToken()
+        val t2 = McpHttpServer.generateToken()
+        assertEquals(64, t1.length)
+        assertTrue(t1.all { it in '0'..'9' || it in 'a'..'f' })
+        assertNotEquals(t1, t2)
+
+        assertTrue(McpHttpServer.isAuthorized("Bearer $t1", t1))
+        assertFalse(McpHttpServer.isAuthorized("Bearer ${t1.dropLast(1)}0", t1))
+        assertFalse(McpHttpServer.isAuthorized("bearer $t1", t1))
+        assertFalse(McpHttpServer.isAuthorized("Bearer $t1 ", t1))
+        assertFalse(McpHttpServer.isAuthorized(t1, t1))
+        assertFalse(McpHttpServer.isAuthorized(null, t1))
+        assertFalse(McpHttpServer.isAuthorized("", t1))
+
+        assertTrue(McpHttpServer.isAllowedLoopbackOrigin("http://localhost"))
+        assertTrue(McpHttpServer.isAllowedLoopbackOrigin("http://localhost:8080"))
+        assertTrue(McpHttpServer.isAllowedLoopbackOrigin("http://127.0.0.1:65535"))
+        assertFalse(McpHttpServer.isAllowedLoopbackOrigin("http://127.0.0.1:99999"))
+        assertFalse(McpHttpServer.isAllowedLoopbackOrigin("http://127.0.0.1.evil.com"))
+        assertFalse(McpHttpServer.isAllowedLoopbackOrigin("https://evil.example"))
+        assertFalse(McpHttpServer.isAllowedLoopbackOrigin("null"))
+    }
+
+    @Test
+    fun readChunkedBodyValidatesBoundsBeforeAllocation() {
+        val valid = "5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n"
+        val parsed = McpHttpServer.readChunkedBody(
+            BufferedInputStream(ByteArrayInputStream(valid.toByteArray(Charsets.UTF_8))),
+            maxBytes = 16
+        )
+        assertEquals("hello world", parsed.toString(Charsets.UTF_8))
+
+        val rejectedCases = listOf(
+            "-5\r\nhello\r\n0\r\n\r\n",
+            "+5\r\nhello\r\n0\r\n\r\n",
+            "7fffffff\r\n",
+            "ffffffffffffffff\r\n",
+            "11\r\n0123456789abcdef0\r\n0\r\n\r\n",
+            "a\r\n0123456789\r\n7\r\n0123456\r\n0\r\n\r\n",
+            "zzzz\r\n",
+            "\r\n"
+        )
+        for (raw in rejectedCases) {
+            val err = runCatching {
+                McpHttpServer.readChunkedBody(
+                    BufferedInputStream(ByteArrayInputStream(raw.toByteArray(Charsets.UTF_8))),
+                    maxBytes = 16
+                )
+            }.exceptionOrNull()
+            assertNotNull("Expected rejection for chunk payload: $raw", err)
+        }
+    }
+
+    @Test
+    fun androidMcpBackendRejectsTraversalAndSelfCopyAndDuplicateReplace() {
+        val tempRoot = Files.createTempDirectory("kp_mcp_test").toFile()
+        val outsideDir = Files.createTempDirectory("kp_mcp_outside").toFile()
+        try {
+            val wsRoot = File(tempRoot, "kaorios_work").apply { mkdirs() }
+            val session = File(wsRoot, "2026_kaorios").apply { mkdirs() }
+            val outputDir = File(session, "output").apply { mkdirs() }
+            val downloadsDir = File(tempRoot, "Downloads").apply { mkdirs() }
+
+            val valid = AndroidMcpBackend.resolveWorkDirContained(wsRoot, session.absolutePath, null)
+            assertEquals(session.canonicalFile, valid)
+
+            // Root itself, .., and outside directory must be rejected.
+            val badWorkDirs = listOf(
+                wsRoot.absolutePath,
+                outsideDir.absolutePath,
+                "${session.absolutePath}${File.separator}..${File.separator}..${File.separator}${outsideDir.name}",
+                "${session.absolutePath}\u0000evil"
+            )
+            for (bad in badWorkDirs) {
+                val err = runCatching {
+                    AndroidMcpBackend.resolveWorkDirContained(wsRoot, bad, session)
+                }.exceptionOrNull()
+                assertNotNull("Expected rejection for workDir=$bad", err)
+            }
+
+            // Export allowlist & self-copy truncation protection
+            val artifact = File(outputDir, "KaoriosToolbox.zip").apply { writeText("module-zip-data") }
+            val rejectedExport = runCatching {
+                AndroidMcpBackend.copyOutputsSafely(
+                    listOf(artifact),
+                    outsideDir.absolutePath,
+                    listOf(outputDir, downloadsDir)
+                )
+            }.exceptionOrNull()
+            assertNotNull(rejectedExport)
+
+            val traversalExport = runCatching {
+                AndroidMcpBackend.copyOutputsSafely(
+                    listOf(artifact),
+                    "${downloadsDir.absolutePath}${File.separator}..${File.separator}escape",
+                    listOf(outputDir, downloadsDir)
+                )
+            }.exceptionOrNull()
+            assertNotNull(traversalExport)
+
+            val selfCopied = AndroidMcpBackend.copyOutputsSafely(
+                listOf(artifact),
+                outputDir.absolutePath,
+                listOf(outputDir, downloadsDir)
+            )
+            assertEquals(listOf(artifact.canonicalPath), selfCopied)
+            assertEquals("module-zip-data", artifact.readText())
+
+            val exported = AndroidMcpBackend.copyOutputsSafely(
+                listOf(artifact),
+                File(downloadsDir, "KaoriosOut").absolutePath,
+                listOf(outputDir, downloadsDir)
+            )
+            assertEquals(1, exported.size)
+            assertEquals("module-zip-data", File(exported[0]).readText())
+
+            // writeSmali uniqueness check
+            val unique = AndroidMcpBackend.applySmaliEdit(
+                "Test.smali",
+                "const/4 v0, 0x0\nreturn v0",
+                content = null,
+                target = "const/4 v0, 0x0",
+                replacement = "const/4 v0, 0x1"
+            )
+            assertEquals("const/4 v0, 0x1\nreturn v0", unique)
+
+            assertNotNull(runCatching {
+                AndroidMcpBackend.applySmaliEdit("Test.smali", "dup\ndup", null, "dup", "new")
+            }.exceptionOrNull())
+            assertNotNull(runCatching {
+                AndroidMcpBackend.applySmaliEdit("Test.smali", "abc", null, "", "x")
+            }.exceptionOrNull())
+            assertNotNull(runCatching {
+                AndroidMcpBackend.applySmaliEdit("Test.smali", "abc", "full", "a", "b")
+            }.exceptionOrNull())
+        } finally {
+            tempRoot.deleteRecursively()
+            outsideDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun smaliParseRejectsPathTraversalInTypeDescriptor() {
+        assertEquals("com/foo/Bar.smali", SmaliParse.typeToSmaliRelPath("Lcom/foo/Bar;"))
+        assertEquals("modsCenter.smali", SmaliParse.typeToSmaliRelPath("LmodsCenter;"))
+
+        val invalidTypes = listOf(
+            "",
+            "L;",
+            "L../Foo;",
+            "Lcom/foo/../../Bar;",
+            "Lcom/foo/Bar..Baz;",
+            "/etc/passwd",
+            "L/etc/passwd;",
+            "Lcom/foo/;",
+            "Lcom//Bar;",
+            "Lfoo\\Bar;",
+            "Lfoo\u0000Bar;",
+            "C:\\Windows\\win.ini"
+        )
+        for (bad in invalidTypes) {
+            val err = runCatching { SmaliParse.typeToSmaliRelPath(bad) }.exceptionOrNull()
+            assertNotNull("Expected rejection for type=$bad", err)
         }
     }
 

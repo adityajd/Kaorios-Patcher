@@ -4,6 +4,7 @@ import com.kaorios.patcher.util.FileIo
 import java.io.File
 import java.io.FileInputStream
 import java.io.FilterOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
@@ -123,6 +124,46 @@ object ZipStored {
         val entry = prepareEntry(entryName, size, crcVal, lastModified, offsetOut)
         zip.putNextEntry(entry)
         FileInputStream(file).use { ins -> FileIo.copy(ins, zip) }
+        zip.closeEntry()
+    }
+
+    /** Writes a STORED entry via two-pass streaming (no full-entry byte array allocation). */
+    fun putStoredStream(
+        zip: ZipOutputStream,
+        entryName: String,
+        lastModified: Long,
+        offsetOut: CountingOutputStream? = null,
+        maxBytes: Long = Long.MAX_VALUE,
+        openStream: () -> InputStream
+    ) {
+        val crc = CRC32()
+        var size = 0L
+        openStream().use { ins ->
+            val buf = ByteArray(BUF)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                size += n
+                require(size <= maxBytes) { "Entry $entryName exceeds max size $maxBytes bytes" }
+                crc.update(buf, 0, n)
+            }
+        }
+        val entry = prepareEntry(entryName, size, crc.value, lastModified, offsetOut)
+        zip.putNextEntry(entry)
+        var written = 0L
+        openStream().use { ins ->
+            val buf = ByteArray(BUF)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                written += n
+                require(written <= maxBytes && written <= size) {
+                    "Entry $entryName changed size while streaming"
+                }
+                zip.write(buf, 0, n)
+            }
+        }
+        require(written == size) { "Entry $entryName truncated while streaming ($written != $size)" }
         zip.closeEntry()
     }
 

@@ -14,6 +14,7 @@ import java.io.File
 object ClassesCleanup {
 
     private const val TAG = "ClassesCleanup"
+    private val CLASSES_DIR_RE = Regex("^classes(\\d*)$", RegexOption.IGNORE_CASE)
 
     /**
      * Quét tất cả `classesN/` của mọi root. Folder không có file `.smali` nào → drop.
@@ -22,9 +23,13 @@ object ClassesCleanup {
     fun pruneEmpty(roots: List<File>): Int {
         var count = 0
         for (root in roots) {
-            val classesDirs = root.listFiles()
-                ?.filter { it.isDirectory && it.name.startsWith("classes", ignoreCase = true) }
-                ?: continue
+            if (!root.isDirectory) continue
+            val children = root.listFiles()
+            if (children == null) {
+                LogSink.w(TAG, "Cannot list directory: ${root.absolutePath}")
+                continue
+            }
+            val classesDirs = children.filter { it.isDirectory && CLASSES_DIR_RE.matches(it.name) }
             for (cd in classesDirs) {
                 val hasSmali = cd.walkTopDown().any {
                     it.isFile && it.name.endsWith(".smali", ignoreCase = true)

@@ -45,13 +45,13 @@ object TreeVerifier {
     private const val HOOK_SIGNATURE = "initActivityThread(Ljava/lang/Object;)V"
 
     private val EXACT_HOOK_METHOD = Regex(
-        "(?m)^\\.method[^\\r\\n]*[ \\t]" + Regex.escape(HOOK_SIGNATURE) + "[ \\t]*(?:\\r?\\n|$)"
+        "(?m)^\\.method[^\\r\\n]*[ \\t]" + Regex.escape(HOOK_SIGNATURE) + "[ \\t\\r]*(?:\\r?\\n|$)"
     )
     private val HOOK_CLASS_LINE = Regex(
-        "(?m)^\\.class\\s+[^\\r\\n]*\\bpublic\\b[^\\r\\n]* " + Regex.escape(HOOK_OWNER) + "[ \\t]*$"
+        "(?m)^\\.class\\s+[^\\r\\n]*\\bpublic\\b[^\\r\\n]* " + Regex.escape(HOOK_OWNER) + "[ \\t\\r]*$"
     )
     private val CLASS_DECLARATION = Regex(
-        "(?m)^\\.class[ \\t]+(?:[^\\r\\n]*?[ \\t]+)?(L[^\\s;]+;)[ \\t]*$"
+        "(?m)^\\.class[ \\t]+(?:[^\\r\\n]*?[ \\t]+)?(L[^\\s;]+;)[ \\t\\r]*$"
     )
 
     /**

@@ -17,6 +17,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,13 +35,128 @@ class McpHttpServer(
     private val handler: McpHandler,
     private val host: String = "127.0.0.1",
     private val port: Int = 8765,
-    private val authToken: String = "",
+    authToken: String,
     private val onLog: (String) -> Unit = {}
 ) {
+    private val trimmedToken: String = authToken.trim()
+
+    init {
+        require(trimmedToken.isNotEmpty()) {
+            "MCP bearer token must not be empty"
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sseSessions = ConcurrentHashMap<String, SseSession>()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+
+    companion object {
+        const val MAX_BODY_BYTES = 16 * 1024 * 1024
+        const val MAX_HEADERS = 100
+        const val MAX_HEADER_LINE_BYTES = 64 * 1024
+        private const val HEX_CHARS = "0123456789abcdef"
+        private val LOOPBACK_ORIGIN_RE = Regex("""^http://(127\.0\.0\.1|localhost)(:([0-9]{1,5}))?$""")
+
+        fun generateToken(): String {
+            val bytes = ByteArray(32)
+            SecureRandom().nextBytes(bytes)
+            return buildString(bytes.size * 2) {
+                for (b in bytes) {
+                    val v = b.toInt() and 0xFF
+                    append(HEX_CHARS[v ushr 4])
+                    append(HEX_CHARS[v and 0x0F])
+                }
+            }
+        }
+
+        internal fun isAuthorized(authHeader: String?, expectedToken: String): Boolean {
+            if (expectedToken.isEmpty() || authHeader.isNullOrEmpty()) return false
+            val expected = "Bearer $expectedToken".toByteArray(Charsets.UTF_8)
+            val actual = authHeader.toByteArray(Charsets.UTF_8)
+            return MessageDigest.isEqual(actual, expected)
+        }
+
+        internal fun isAllowedLoopbackOrigin(origin: String?): Boolean {
+            if (origin.isNullOrBlank()) return false
+            val match = LOOPBACK_ORIGIN_RE.matchEntire(origin) ?: return false
+            val portStr = match.groupValues[3]
+            if (portStr.isEmpty()) return true
+            val port = portStr.toIntOrNull() ?: return false
+            return port in 1..65535
+        }
+
+        internal fun readLineCrlf(input: BufferedInputStream): String? {
+            val buf = ByteArrayOutputStream()
+            var prevCr = false
+            while (true) {
+                val b = input.read()
+                if (b == -1) {
+                    return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name())
+                }
+                if (b == '\n'.code) {
+                    val bytes = buf.toByteArray()
+                    val len = if (prevCr && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                    return String(bytes, 0, len, Charsets.UTF_8)
+                }
+                if (buf.size() >= MAX_HEADER_LINE_BYTES) {
+                    error("HTTP header line too large")
+                }
+                prevCr = (b == '\r'.code)
+                buf.write(b)
+            }
+        }
+
+        private fun readExact(input: BufferedInputStream, length: Int, maxBytes: Int = MAX_BODY_BYTES): ByteArray {
+            require(length in 0..maxBytes) { "Body read length out of range: $length" }
+            val out = ByteArray(length)
+            var read = 0
+            while (read < length) {
+                val n = input.read(out, read, length - read)
+                if (n == -1) throw EOFException("Unexpected EOF reading HTTP body")
+                read += n
+            }
+            return out
+        }
+
+        internal fun readChunkedBody(
+            input: BufferedInputStream,
+            maxBytes: Int = MAX_BODY_BYTES
+        ): ByteArray {
+            val out = ByteArrayOutputStream()
+            var total = 0L
+            var trailerCount = 0
+            while (true) {
+                val sizeLine = readLineCrlf(input) ?: error("Unexpected EOF reading chunk size")
+                val sizeHex = sizeLine.substringBefore(';').trim()
+                require(sizeHex.isNotEmpty() && !sizeHex.startsWith('+')) {
+                    "Invalid chunk size: $sizeHex"
+                }
+                val size = sizeHex.toLongOrNull(16)
+                    ?: throw IllegalArgumentException("Invalid chunk size: $sizeHex")
+                require(size >= 0L) { "Negative chunk size: $size" }
+                if (size == 0L) {
+                    // Consume trailer lines until blank line
+                    while (true) {
+                        val trailer = readLineCrlf(input) ?: break
+                        if (trailer.isEmpty()) break
+                        trailerCount++
+                        require(trailerCount <= MAX_HEADERS) { "Too many chunk trailer headers" }
+                    }
+                    break
+                }
+                require(size <= maxBytes.toLong() && total + size <= maxBytes.toLong()) {
+                    "Chunked body exceeds max size ($maxBytes bytes)"
+                }
+                val chunkSize = size.toInt()
+                out.write(readExact(input, chunkSize, maxBytes))
+                total += chunkSize
+                val trailing = readLineCrlf(input)
+                require(trailing != null && trailing.isEmpty()) { "Missing CRLF after chunk" }
+            }
+            return out.toByteArray()
+        }
+    }
 
     val actualPort: Int
         get() = serverSocket?.localPort ?: port
@@ -109,6 +226,10 @@ class McpHttpServer(
                 } catch (_: Throwable) {
                     break
                 }
+                if (!isActive) {
+                    runCatching { client.close() }
+                    break
+                }
                 launch { handleConnection(client) }
             }
         }
@@ -127,7 +248,6 @@ class McpHttpServer(
     }
 
     private suspend fun handleConnection(socket: Socket) {
-        var keepOpen = false
         try {
             socket.soTimeout = 30_000
             socket.tcpNoDelay = true
@@ -137,35 +257,33 @@ class McpHttpServer(
             val request = readHttpRequest(input, out) ?: return
             val pathOnly = request.target.substringBefore('?')
             val query = parseQuery(request.target.substringAfter('?', ""))
+            val requestOrigin = request.headers["origin"]
 
             if (request.method.equals("OPTIONS", ignoreCase = true)) {
-                writeHttp(out, 204, "No Content", emptyMap(), ByteArray(0))
+                writeHttp(out, 204, "No Content", emptyMap(), ByteArray(0), requestOrigin)
                 return
             }
 
             if ((pathOnly == "/" || pathOnly == "/health") && request.method.equals("GET", ignoreCase = true)) {
                 val body = """{"ok":true,"server":"kaorios-patcher-mcp","version":"${handler.serverVersion}","protocol":"${McpHandler.LATEST_PROTOCOL_VERSION}","endpoints":["/mcp","/sse","/skill","/health"]}"""
-                writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), body.toByteArray(Charsets.UTF_8))
+                writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), body.toByteArray(Charsets.UTF_8), requestOrigin)
                 return
             }
 
-            if (authToken.isNotBlank()) {
-                val auth = request.headers["authorization"] ?: ""
-                val expected = "Bearer $authToken"
-                if (auth != expected) {
-                    writeHttp(
-                        out, 401, "Unauthorized",
-                        mapOf("Content-Type" to "application/json; charset=utf-8"),
-                        """{"error":"Unauthorized"}""".toByteArray(Charsets.UTF_8)
-                    )
-                    return
-                }
+            if (!isAuthorized(request.headers["authorization"], trimmedToken)) {
+                writeHttp(
+                    out, 401, "Unauthorized",
+                    mapOf("Content-Type" to "application/json; charset=utf-8"),
+                    """{"error":"Unauthorized"}""".toByteArray(Charsets.UTF_8),
+                    requestOrigin
+                )
+                return
             }
 
             if (pathOnly == "/skill" && request.method.equals("GET", ignoreCase = true)) {
                 val outcome = handler.handlePayload("""{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"kaorios://skill/patch-workflow"}}""")
                 val rawJson = outcome.responseJson.orEmpty()
-                writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), rawJson.toByteArray(Charsets.UTF_8))
+                writeHttp(out, 200, "OK", mapOf("Content-Type" to "application/json; charset=utf-8"), rawJson.toByteArray(Charsets.UTF_8), requestOrigin)
                 return
             }
 
@@ -177,7 +295,8 @@ class McpHttpServer(
                         writeHttp(
                             out, 202, "Accepted",
                             mapOf("Mcp-Session-Id" to sessionId),
-                            ByteArray(0)
+                            ByteArray(0),
+                            requestOrigin
                         )
                     } else {
                         writeHttp(
@@ -186,7 +305,8 @@ class McpHttpServer(
                                 "Content-Type" to "application/json; charset=utf-8",
                                 "Mcp-Session-Id" to sessionId
                             ),
-                            outcome.responseJson.toByteArray(Charsets.UTF_8)
+                            outcome.responseJson.toByteArray(Charsets.UTF_8),
+                            requestOrigin
                         )
                     }
                 }
@@ -194,11 +314,10 @@ class McpHttpServer(
                 pathOnly == "/mcp" && request.method.equals("DELETE", ignoreCase = true) -> {
                     val sid = request.headers["mcp-session-id"]
                     if (sid != null) sseSessions.remove(sid)?.close()
-                    writeHttp(out, 200, "OK", emptyMap(), ByteArray(0))
+                    writeHttp(out, 200, "OK", emptyMap(), ByteArray(0), requestOrigin)
                 }
 
                 (pathOnly == "/mcp" || pathOnly == "/sse") && request.method.equals("GET", ignoreCase = true) -> {
-                    keepOpen = true
                     socket.soTimeout = 0
                     val sessionId = UUID.randomUUID().toString()
                     val header = buildString {
@@ -207,7 +326,7 @@ class McpHttpServer(
                         append("Cache-Control: no-cache\r\n")
                         append("Connection: keep-alive\r\n")
                         append("Mcp-Session-Id: ").append(sessionId).append("\r\n")
-                        appendCorsHeaders(this)
+                        appendCorsHeaders(this, requestOrigin)
                         append("\r\n")
                     }.toByteArray(Charsets.UTF_8)
                     out.write(header)
@@ -238,7 +357,8 @@ class McpHttpServer(
                         writeHttp(
                             out, 404, "Not Found",
                             mapOf("Content-Type" to "application/json; charset=utf-8"),
-                            """{"error":"Unknown or closed sessionId"}""".toByteArray(Charsets.UTF_8)
+                            """{"error":"Unknown or closed sessionId"}""".toByteArray(Charsets.UTF_8),
+                            requestOrigin
                         )
                         return
                     }
@@ -246,23 +366,22 @@ class McpHttpServer(
                     if (!outcome.isNotification && outcome.responseJson != null) {
                         session.sendEvent("message", outcome.responseJson)
                     }
-                    writeHttp(out, 202, "Accepted", emptyMap(), ByteArray(0))
+                    writeHttp(out, 202, "Accepted", emptyMap(), ByteArray(0), requestOrigin)
                 }
 
                 else -> {
                     writeHttp(
                         out, 404, "Not Found",
                         mapOf("Content-Type" to "application/json; charset=utf-8"),
-                        """{"error":"Not found"}""".toByteArray(Charsets.UTF_8)
+                        """{"error":"Not found"}""".toByteArray(Charsets.UTF_8),
+                        requestOrigin
                     )
                 }
             }
         } catch (_: Throwable) {
             // Connection dropped or malformed client read
         } finally {
-            if (!keepOpen) {
-                runCatching { socket.close() }
-            }
+            runCatching { socket.close() }
         }
     }
 
@@ -282,9 +401,12 @@ class McpHttpServer(
         val target = parts[1].trim()
 
         val headers = linkedMapOf<String, String>()
+        var headerCount = 0
         while (true) {
             val line = readLineCrlf(input) ?: break
             if (line.isEmpty()) break
+            headerCount++
+            require(headerCount <= MAX_HEADERS) { "Too many HTTP headers" }
             val idx = line.indexOf(':')
             if (idx > 0) {
                 val k = line.substring(0, idx).trim().lowercase()
@@ -302,61 +424,19 @@ class McpHttpServer(
         val body = if (te != null && "chunked" in te) {
             readChunkedBody(input)
         } else {
-            val len = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 16 * 1024 * 1024) ?: 0
-            if (len > 0) readExact(input, len) else ByteArray(0)
+            val clRaw = headers["content-length"]
+            if (clRaw == null) {
+                ByteArray(0)
+            } else {
+                val lenLong = clRaw.toLongOrNull()
+                    ?: throw IllegalArgumentException("Invalid Content-Length: $clRaw")
+                require(lenLong in 0L..MAX_BODY_BYTES.toLong()) {
+                    "Content-Length out of range: $lenLong"
+                }
+                if (lenLong > 0L) readExact(input, lenLong.toInt()) else ByteArray(0)
+            }
         }
         return HttpRequest(method, target, headers, body)
-    }
-
-    private fun readLineCrlf(input: BufferedInputStream): String? {
-        val buf = ByteArrayOutputStream()
-        var prevCr = false
-        while (true) {
-            val b = input.read()
-            if (b == -1) {
-                return if (buf.size() == 0) null else buf.toString(Charsets.UTF_8.name())
-            }
-            if (b == '\n'.code) {
-                val bytes = buf.toByteArray()
-                val len = if (prevCr && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
-                return String(bytes, 0, len, Charsets.UTF_8)
-            }
-            prevCr = (b == '\r'.code)
-            buf.write(b)
-            if (buf.size() > 64 * 1024) error("HTTP header line too large")
-        }
-    }
-
-    private fun readExact(input: BufferedInputStream, length: Int): ByteArray {
-        val out = ByteArray(length)
-        var read = 0
-        while (read < length) {
-            val n = input.read(out, read, length - read)
-            if (n == -1) throw EOFException("Unexpected EOF reading HTTP body")
-            read += n
-        }
-        return out
-    }
-
-    private fun readChunkedBody(input: BufferedInputStream): ByteArray {
-        val out = ByteArrayOutputStream()
-        while (true) {
-            val sizeLine = readLineCrlf(input) ?: break
-            val sizeHex = sizeLine.substringBefore(';').trim()
-            val size = sizeHex.toIntOrNull(16) ?: break
-            if (size == 0) {
-                // Consume trailer lines until blank line
-                while (true) {
-                    val trailer = readLineCrlf(input) ?: break
-                    if (trailer.isEmpty()) break
-                }
-                break
-            }
-            out.write(readExact(input, size))
-            readLineCrlf(input) // trailing CRLF after chunk
-            if (out.size() > 16 * 1024 * 1024) error("Chunked body too large")
-        }
-        return out.toByteArray()
     }
 
     private fun writeHttp(
@@ -364,13 +444,14 @@ class McpHttpServer(
         code: Int,
         reason: String,
         headers: Map<String, String>,
-        body: ByteArray
+        body: ByteArray,
+        requestOrigin: String?
     ) {
         val head = buildString {
             append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
             append("Connection: close\r\n")
-            appendCorsHeaders(this)
+            appendCorsHeaders(this, requestOrigin)
             headers.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
             append("\r\n")
         }.toByteArray(Charsets.UTF_8)
@@ -379,8 +460,10 @@ class McpHttpServer(
         out.flush()
     }
 
-    private fun appendCorsHeaders(sb: StringBuilder) {
-        sb.append("Access-Control-Allow-Origin: *\r\n")
+    private fun appendCorsHeaders(sb: StringBuilder, origin: String?) {
+        if (!isAllowedLoopbackOrigin(origin)) return
+        sb.append("Access-Control-Allow-Origin: ").append(origin).append("\r\n")
+        sb.append("Vary: Origin\r\n")
         sb.append("Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n")
         sb.append("Access-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\n")
         sb.append("Access-Control-Expose-Headers: Mcp-Session-Id\r\n")

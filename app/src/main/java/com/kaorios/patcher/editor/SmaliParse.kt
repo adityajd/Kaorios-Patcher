@@ -78,9 +78,25 @@ object SmaliParse {
 
     /** Trả về relative path smali từ type (ví dụ `Lcom/foo/Bar;` → `com/foo/Bar.smali`). */
     fun typeToSmaliRelPath(type: String): String {
+        require(type.isNotEmpty() && '\u0000' !in type && '\\' !in type) {
+            "Invalid smali type descriptor: $type"
+        }
         val internal = if (type.startsWith("L") && type.endsWith(";")) {
             type.substring(1, type.length - 1)
-        } else type
+        } else {
+            type
+        }
+        require(internal.isNotEmpty()) { "Empty smali type descriptor: $type" }
+        require(!internal.startsWith('/') && !internal.endsWith('/')) {
+            "Invalid path separator in smali type descriptor: $type"
+        }
+        require(".." !in internal) {
+            "Path traversal not allowed in smali type descriptor: $type"
+        }
+        val segments = internal.split('/')
+        require(segments.all { it.isNotEmpty() && it != "." && it != ".." && !it.contains(':') }) {
+            "Invalid segment in smali type descriptor: $type"
+        }
         return "$internal.smali"
     }
 }

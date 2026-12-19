@@ -17,8 +17,8 @@ object DexIo {
     fun load(bytes: ByteArray): LoadedDex {
         val version = try {
             DexUtil.verifyDexHeader(bytes, 0)
-        } catch (t: Throwable) {
-            LogSink.w("DexIo", "verifyDexHeader failed, fallback to $DEFAULT_DEX_VERSION", t)
+        } catch (e: Exception) {
+            LogSink.w("DexIo", "verifyDexHeader failed, fallback to $DEFAULT_DEX_VERSION", e)
             DEFAULT_DEX_VERSION
         }
         val dex = DexBackedDexFile.fromInputStream(

@@ -22,8 +22,8 @@ object NameValueCachePatch {
     private val HEADER_FLAGS = Regex("\\b(static|abstract|native)\\b")
     private val REGISTER_DIRECTIVE = Regex("\\.(registers|locals)\\s+(\\d+)")
     private val LEGACY_HOOK_RE = Regex(
-        "(?m)^\\s*invoke-static(?:/range)?[ \\t]+\\{[^}\\n]*\\},[ \\t]*" +
-            Regex.escape(LEGACY_HOOK_BOOL) + "[ \\t]*(?:#.*)?$"
+        "(?m)^\\s*invoke-static(?:/range)?[ \\t]+\\{[^}\\r\\n]*\\},[ \\t]*" +
+            Regex.escape(LEGACY_HOOK_BOOL) + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
     )
 
     private data class Entry(val body: String, val registers: Int, val entry: Int)
@@ -55,12 +55,13 @@ object NameValueCachePatch {
             return content to false
         }
 
+        val nl = if ("\r\n" in content) "\r\n" else "\n"
         val label = SmaliOps.uniqueLabel(LABEL, body)
-        val inject = "\n    invoke-static/range {p1 .. p3}, $HOOK\n" +
-            "    move-result-object v0\n" +
-            "    if-eqz v0, $label\n" +
-            "    return-object v0\n\n" +
-            "    $label\n"
+        val inject = "$nl    invoke-static/range {p1 .. p3}, $HOOK$nl" +
+            "    move-result-object v0$nl" +
+            "    if-eqz v0, $label$nl" +
+            "    return-object v0$nl$nl" +
+            "    $label$nl"
         val patched = body.substring(0, parsed.entry) + inject + body.substring(parsed.entry)
         return content.replaceFirst(body, patched) to true
     }
@@ -76,19 +77,19 @@ object NameValueCachePatch {
         }
 
         val sequence = Regex(
-            "\\s*invoke-static/range \\{p1 \\.\\. p3\\}, " + Regex.escape(HOOK) +
+            "\\A\\s*invoke-static/range \\{p1 \\.\\. p3\\}, " + Regex.escape(HOOK) +
                 "\\s+move-result-object v0\\s+if-eqz v0, (?<label>:[\\w$]+)" +
-                "\\s+return-object v0\\s+\\k<label>\\s*"
+                "\\s+return-object v0\\s+\\k<label>[ \\t\\r]*(?:\\r?\\n|$)"
         ).find(body.substring(parsed.entry))
         require(sequence != null && body.split("KaoriosHook;").size - 1 == 1) {
             "NameValueCache: invalid entry hook or incomplete hook coverage"
         }
         val label = sequence!!.groups["label"]!!.value
-        require(Regex("(?m)^\\s*${Regex.escape(label)}\\s*$").findAll(body).count() == 1) {
+        require(Regex("(?m)^[ \\t]*${Regex.escape(label)}[ \\t\\r]*$").findAll(body).count() == 1) {
             "NameValueCache: stock fallback label is not unique"
         }
         val stock = body.substring(parsed.entry + sequence.range.last + 1)
-        require(Regex("(?m)^\\s*(?:return-object|throw)\\b").containsMatchIn(stock)) {
+        require(Regex("(?m)^[ \\t]*(?:return-object|throw)\\b").containsMatchIn(stock)) {
             "unsupported NameValueCache stock fallback: no exit"
         }
     }

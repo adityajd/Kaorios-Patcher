@@ -84,21 +84,69 @@ object ContentProviderTransportPatch {
         return text to changed
     }
 
+    private val DIRECTIVE_RE = Regex("(?m)^[ \\t]*\\.(locals|registers)[ \\t]+(\\d+)[ \\t\\r]*$")
+    private val RET_OBJ_RE = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+
     fun verify(content: String) {
         val cspan = CALL_SIGS.firstNotNullOfOrNull { SmaliOps.findMethodSpanBySig(content, it) }
             ?: error("ContentProvider\$Transport: call method not found")
-        val cret = Regex("(?m)^[ \\t]*return-object\\b").findAll(cspan.body).count()
-        val chooks = cspan.body.split(CALL_HOOK).size - 1
-        require(cret > 0 && chooks == cret) {
-            "ContentProvider\$Transport: incomplete maybeSpoofSettingsCall hook coverage"
-        }
+        verifyHookedReturns(
+            methodBody = cspan.body,
+            methodName = "call",
+            hookDesc = CALL_HOOK,
+            extraLocals = 5,
+            preservedCount = 4
+        )
 
         val qspan = QUERY_SIGS.firstNotNullOfOrNull { SmaliOps.findMethodSpanBySig(content, it) }
         if (qspan != null) {
-            val qret = Regex("(?m)^[ \\t]*return-object\\b").findAll(qspan.body).count()
-            val qhooks = qspan.body.split(QUERY_HOOK).size - 1
-            require(qret > 0 && qhooks == qret) {
-                "ContentProvider\$Transport: incomplete maybeSpoofSettingsQuery hook coverage"
+            verifyHookedReturns(
+                methodBody = qspan.body,
+                methodName = "query",
+                hookDesc = QUERY_HOOK,
+                extraLocals = 3,
+                preservedCount = 2
+            )
+        }
+    }
+
+    private fun verifyHookedReturns(
+        methodBody: String,
+        methodName: String,
+        hookDesc: String,
+        extraLocals: Int,
+        preservedCount: Int
+    ) {
+        val directive = DIRECTIVE_RE.find(methodBody)
+            ?: error("ContentProvider\$Transport: $methodName missing register directive")
+        val declared = directive.groupValues[2].toInt()
+        val totalLocals = declared - (if (directive.groupValues[1] == "registers") 6 else 0)
+        val scratch = totalLocals - extraLocals - preservedCount
+        require(scratch >= 6 && totalLocals <= 255) {
+            "ContentProvider\$Transport: $methodName invalid hook register frame"
+        }
+
+        val returns = RET_OBJ_RE.findAll(methodBody).toList()
+        val chooks = methodBody.split(hookDesc).size - 1
+        require(returns.isNotEmpty() && chooks == returns.size) {
+            "ContentProvider\$Transport: incomplete $methodName hook coverage ($chooks/${returns.size})"
+        }
+        val gap = "(?:\\r?\\n[ \\t]*(?:\\.line\\b[^\\r\\n]*|#[^\\r\\n]*)?)*\\r?\\n"
+        val saveBase = scratch + extraLocals
+        for (ret in returns) {
+            val reg = Regex.escape(ret.groupValues[1])
+            val moves = (0 until preservedCount).joinToString(gap) { idx ->
+                "[ \\t]*move-object/16[ \\t]+v${scratch + idx},[ \\t]+v${saveBase + idx}[ \\t]*(?:#[^\\r\\n]*)?"
+            }
+            val retMove = "[ \\t]*move-object/16[ \\t]+v${scratch + preservedCount},[ \\t]+$reg[ \\t]*(?:#[^\\r\\n]*)?"
+            val invoke = "[ \\t]*invoke-static/range[ \\t]+\\{v$scratch[ \\t]*\\.\\.[ \\t]*v${scratch + preservedCount}\\},[ \\t]*" +
+                Regex.escape(hookDesc) + "[ \\t]*(?:#[^\\r\\n]*)?"
+            val res = "[ \\t]*move-result-object[ \\t]+$reg[ \\t]*(?:#[^\\r\\n]*)?"
+            val siteRe = Regex(
+                "$moves$gap$retMove$gap$invoke$gap$res(?:\\r?\\n[ \\t]*(?:\\.line\\b[^\\r\\n]*|#[^\\r\\n]*)?)*\\z"
+            )
+            require(siteRe.containsMatchIn(methodBody.substring(0, ret.range.first))) {
+                "ContentProvider\$Transport: $methodName hook must directly feed return-object ${ret.groupValues[1]}"
             }
         }
     }

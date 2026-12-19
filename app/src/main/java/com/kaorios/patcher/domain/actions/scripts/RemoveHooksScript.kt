@@ -22,23 +22,23 @@ object RemoveHooksScript : ActionScript {
     override val workingDirName = "remove_hooks"
 
     override val operations: List<ScriptOp> = listOf(
-        // Op 1: AndroidKeyStoreSpi.engineGetCertificateChain — xoá block từ sau .registers đến invoke-direct getKeyMetadata
+        // Op 1: AndroidKeyStoreSpi.engineGetCertificateChain — chỉ xoá block #Start/#End KaoriosHook
+        // hoặc invoke hook đã biết ở phần đầu (trước getKeyMetadata). Tuyệt đối không xoá code stock.
         ScriptOp(
             key = "framework/AndroidKeyStoreSpi.engineGetCertificateChain#headHook",
             classDescriptor = "Landroid/security/keystore2/AndroidKeyStoreSpi;",
             methodSignature = "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
             checkBannedWords = false
         ) { m ->
-            SmaliEngine.deleteLinesBetween(
-                method = m,
-                afterContaining = null, // default: sau .registers
-                beforeContaining = "Landroid/security/keystore2/AndroidKeyStoreSpi;->getKeyMetadata(Ljava/lang/String;)Landroid/system/keystore2/KeyEntryResponse;"
-            )
+            val beforeIdx = m.body.indexOfFirst {
+                "Landroid/security/keystore2/AndroidKeyStoreSpi;->getKeyMetadata(Ljava/lang/String;)Landroid/system/keystore2/KeyEntryResponse;" in it
+            }
+            val endExclusive = if (beforeIdx >= 0) beforeIdx else m.body.size
+            SmaliEngine.removeRecognizedHooksInRange(m, 0, endExclusive)
         },
 
-        // Op 2: AndroidKeyStoreSpi.engineGetCertificateChain — xoá block giữa aput-object (đỉnh chain) và return-object.
-        // AOSP: const/4 + aput sát; ROM Pixel/custom: block dài trước getKeyMetadata, aput cuối + return không kèm const/4.
-        // Xóa: dùng SmaliEngine (tight + lỏng + khối KaoriosHook) — tránh xoá aput trong vòng lặp.
+        // Op 2: AndroidKeyStoreSpi.engineGetCertificateChain — chỉ xoá block #Start/#End KaoriosHook
+        // hoặc invoke hook đã biết giữa aput-object (đỉnh chain) và return-object cùng mảng.
         ScriptOp(
             key = "framework/AndroidKeyStoreSpi.engineGetCertificateChain#tailHook",
             classDescriptor = "Landroid/security/keystore2/AndroidKeyStoreSpi;",
@@ -48,23 +48,24 @@ object RemoveHooksScript : ActionScript {
             SmaliEngine.removeHookBetweenCertificateChainAputAndReturn(m)
         },
 
-        // Op 3: KeyStore2.getKeyEntry — xoá block từ (noteDiskRead | .end annotation) đến new-instance Lambda
+        // Op 3: KeyStore2.getKeyEntry — chỉ xoá block #Start/#End KaoriosHook hoặc invoke hook đã biết
+        // ở phần đầu (trước new-instance Lambda nếu có). Giữ nguyên noteDiskRead, .annotation, label, catch.
         ScriptOp(
             key = "framework/KeyStore2.getKeyEntry#headHook",
             classDescriptor = "Landroid/security/KeyStore2;",
             methodSignature = "getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;",
             checkBannedWords = false
         ) { m ->
-            // Nếu có dòng noteDiskRead dùng làm anchor, ngược lại dùng .end annotation.
-            SmaliEngine.deleteLinesBetween(
-                method = m,
-                afterContaining = "Landroid/os/StrictMode;->noteDiskRead()V",
-                beforeContaining = "new-instance v0, Landroid/security/KeyStore2\$\$ExternalSyntheticLambda",
-                fallbackAfter = ".end annotation"
-            )
+            val beforeIdx = m.body.indexOfFirst {
+                "new-instance" in it && "Landroid/security/KeyStore2\$\$ExternalSyntheticLambda" in it
+            }
+            val endExclusive = if (beforeIdx >= 0) beforeIdx else m.body.size
+            SmaliEngine.removeRecognizedHooksInRange(m, 0, endExclusive)
         },
 
-        // Op 4: KeyStore2.getKeyEntry — xoá block giữa check-cast ... KeyEntryResponse; cuối cùng và return-object cuối cùng
+        // Op 4: KeyStore2.getKeyEntry — chỉ xoá block #Start/#End KaoriosHook hoặc invoke hook đã biết
+        // sau check-cast KeyEntryResponse cuối cùng và trước return-object cuối cùng.
+        // Không bao giờ xoá tuỳ tiện catch handler, label hay invoke stock.
         ScriptOp(
             key = "framework/KeyStore2.getKeyEntry#tailHook",
             classDescriptor = "Landroid/security/KeyStore2;",
@@ -79,8 +80,7 @@ object RemoveHooksScript : ActionScript {
                 Regex("""^\s*return-object\s+[vp]\d+\s*$""").matches(it)
             }
             if (retIdx < 0 || retIdx <= checkCastIdx + 1) return@ScriptOp
-            val toRemove = retIdx - checkCastIdx - 1
-            repeat(toRemove) { m.body.removeAt(checkCastIdx + 1) }
+            SmaliEngine.removeRecognizedHooksInRange(m, checkCastIdx + 1, retIdx)
         },
 
         // === KaoriosToolbox 1.0.9 Hook Removal ===

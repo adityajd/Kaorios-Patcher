@@ -24,12 +24,12 @@ object AccessibilityManagerServicePatch {
         "getInstalledAccessibilityServiceList(I)Ljava/util/List;"
 
     private val CLASS_RE = Regex(
-        "(?m)^\\s*\\.class\\b[^\\n]*Lcom/android/server/accessibility/AccessibilityManagerService;\\s*$"
+        "(?m)^[ \\t]*\\.class\\b[^\\r\\n]*Lcom/android/server/accessibility/AccessibilityManagerService;[ \\t\\r]*$"
     )
-    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t]*(?:\\r?\\n|$)")
+    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t\\r]*(?:\\r?\\n|$)")
 
     private fun methodSpan(text: String, sig: String): Pair<Int, Int>? {
-        val m = Regex("(?m)^\\.method[^\\r\\n]*[ \\t]" + Regex.escape(sig) + "[ \\t]*(?:\\r?\\n|$)")
+        val m = Regex("(?m)^\\.method[^\\r\\n]*[ \\t]" + Regex.escape(sig) + "[ \\t\\r]*(?:\\r?\\n|$)")
             .find(text) ?: return null
         val end = METHOD_END_RE.find(text, m.range.last + 1)
             ?: error("unterminated method: $sig")
@@ -40,9 +40,11 @@ object AccessibilityManagerServicePatch {
         require(CLASS_RE.containsMatchIn(content)) { "expected AccessibilityManagerService class" }
         var text = content
         var changed = false
+        var matched = 0
         val nl = if ("\r\n" in text) "\r\n" else "\n"
 
         methodSpan(text, ADD_CLIENT_SIG)?.let { (s, e) ->
+            matched++
             val body = text.substring(s, e)
             if (STATE_HOOK !in body) {
                 val norm = SmaliOps.normalizeForScratch(body, listOf("obj", "obj", "int"), 3)
@@ -85,12 +87,14 @@ object AccessibilityManagerServicePatch {
         )
 
         for ((sig, ptypes, stmtAndLabel) in listSpecs) {
-            val (emptyStmt, lblName) = stmtAndLabel
+            val (emptyStmt, baseLbl) = stmtAndLabel
             val (s, e) = methodSpan(text, sig) ?: continue
+            matched++
             val body = text.substring(s, e)
             if (HIDE_HOOK in body) continue
             val norm = SmaliOps.normalizeForScratch(body, ptypes, 1)
             val scratch = norm.scratch
+            val lblName = SmaliOps.uniqueLabel(baseLbl, norm.body)
             val block = "    invoke-static {}, Landroid/os/Binder;->getCallingUid()I$nl" +
                 "    move-result v$scratch$nl" +
                 "    invoke-static/range {v$scratch .. v$scratch}, $HIDE_HOOK$nl" +
@@ -106,18 +110,34 @@ object AccessibilityManagerServicePatch {
             changed = true
         }
 
+        require(matched >= 1) { "AccessibilityManagerService: no target methods found" }
         verify(text)
         return text to changed
     }
 
     fun verify(text: String) {
         require(CLASS_RE.containsMatchIn(text)) { "expected AccessibilityManagerService class" }
+        var matched = 0
         methodSpan(text, ADD_CLIENT_SIG)?.let { (s, e) ->
+            matched++
             val body = text.substring(s, e)
-            val rets = Regex("(?m)^[ \\t]*return-wide\\b").findAll(body).count()
+            val rets = Regex("(?m)^[ \\t]*return-wide[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+                .findAll(body).toList()
             val hooks = body.split(STATE_HOOK).size - 1
-            require(rets > 0 && hooks == rets) {
+            require(rets.isNotEmpty() && hooks == rets.size) {
                 "AccessibilityManagerService.addClient: incomplete maybeSpoofAccessibilityState hook coverage"
+            }
+            for (ret in rets) {
+                val reg = Regex.escape(ret.groupValues[1])
+                val preceding = body.substring(0, ret.range.first)
+                val siteRe = Regex(
+                    "invoke-static/range\\s*\\{v\\d+\\s*\\.\\.\\s*v\\d+\\},\\s*" +
+                        Regex.escape(STATE_HOOK) +
+                        "\\s+move-result-wide\\s+$reg[ \\t]*(?:#[^\\r\\n]*)?\\s*\\z"
+                )
+                require(siteRe.containsMatchIn(preceding)) {
+                    "AccessibilityManagerService.addClient: hook must directly feed return-wide ${ret.groupValues[1]}"
+                }
             }
         }
         for ((sig, label) in listOf(
@@ -126,11 +146,32 @@ object AccessibilityManagerServicePatch {
             INSTALLED_LIST_LIST_SIG to "getInstalledAccessibilityServiceList"
         )) {
             methodSpan(text, sig)?.let { (s, e) ->
+                matched++
                 val body = text.substring(s, e)
                 require(body.split(HIDE_HOOK).size - 1 == 1) {
                     "AccessibilityManagerService.$label: missing shouldHideAccessibilityForUid hook"
                 }
+                val hideSeq = Regex(
+                    "invoke-static/range\\s*\\{(v\\d+)\\s*\\.\\.\\s*\\1\\},\\s*" +
+                        Regex.escape(HIDE_HOOK) +
+                        "\\s+move-result\\s+\\1" +
+                        "\\s+if-eqz\\s+\\1,\\s*(:[A-Za-z0-9_$]+)" +
+                        "\\s+invoke-static\\s*\\{\\},\\s*(?:Ljava/util/Collections;|Landroid/content/pm/ParceledListSlice;)->emptyList\\(\\)[^\\r\\n]+" +
+                        "\\s+move-result-object\\s+\\1" +
+                        "\\s+return-object\\s+\\1" +
+                        "\\s+\\2\\b"
+                ).find(body)
+                require(hideSeq != null) {
+                    "AccessibilityManagerService.$label: invalid shouldHideAccessibilityForUid control flow"
+                }
+                val branchLabel = hideSeq!!.groupValues[2]
+                require(
+                    Regex("(?m)^[ \\t]*${Regex.escape(branchLabel)}[ \\t\\r]*$").findAll(body).count() == 1
+                ) {
+                    "AccessibilityManagerService.$label: duplicate branch target label $branchLabel"
+                }
             }
         }
+        require(matched >= 1) { "AccessibilityManagerService: no target methods found" }
     }
 }

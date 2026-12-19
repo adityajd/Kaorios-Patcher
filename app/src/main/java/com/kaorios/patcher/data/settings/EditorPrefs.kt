@@ -1,16 +1,25 @@
 package com.kaorios.patcher.data.settings
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kaorios.patcher.data.log.LogSink
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.editorDataStore by preferencesDataStore(name = "editor_prefs")
+private val Context.editorDataStore by preferencesDataStore(
+    name = "editor_prefs",
+    corruptionHandler = ReplaceFileCorruptionHandler {
+        LogSink.w("EditorPrefs", "Corrupted preferences DataStore; resetting to defaults")
+        emptyPreferences()
+    }
+)
 
 /**
  * Tùy chọn người dùng cho smali editor (port từ SettingsActivity + preferences.xml của KaoriosManager).

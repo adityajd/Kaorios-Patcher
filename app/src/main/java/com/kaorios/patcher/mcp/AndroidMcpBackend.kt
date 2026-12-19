@@ -2,6 +2,7 @@ package com.kaorios.patcher.mcp
 
 import android.content.Context
 import android.os.Build
+import android.os.Environment
 import com.kaorios.patcher.data.framework.SystemFrameworkReader
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
@@ -29,6 +30,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * Connects [McpHandler] tool calls to KaoriosPatcher's real workspace,
@@ -40,23 +43,143 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
     @Volatile
     private var activeWorkDir: File? = null
 
-    private fun resolveWorkDir(explicit: String?, required: Boolean = true): File? {
-        val candidate = explicit?.takeIf { it.isNotBlank() }?.let(::File)
-            ?: activeWorkDir?.takeIf { it.isDirectory }
-            ?: Workspace.rootDir(ctx).listFiles()
+    internal companion object {
+        internal fun resolveWorkDirContained(
+            rootDir: File,
+            explicit: String?,
+            activeWorkDir: File?,
+            required: Boolean = true
+        ): File? {
+            val rootCanonical = rootDir.canonicalFile
+            val rootPath = rootCanonical.toPath()
+
+            if (!explicit.isNullOrBlank()) {
+                require('\u0000' !in explicit) { "Invalid workDir: contains null byte" }
+                val raw = File(explicit)
+                val candidate = (if (raw.isAbsolute) raw else File(rootCanonical, explicit)).canonicalFile
+                val candPath = candidate.toPath()
+                require(candPath.startsWith(rootPath) && candPath != rootPath) {
+                    "workDir escapes workspace root: $explicit"
+                }
+                require(candidate.isDirectory) {
+                    "Workspace directory not found: $explicit"
+                }
+                return candidate
+            }
+
+            if (activeWorkDir != null) {
+                val activeCanon = activeWorkDir.canonicalFile
+                val activePath = activeCanon.toPath()
+                if (activePath.startsWith(rootPath) && activePath != rootPath && activeCanon.isDirectory) {
+                    return activeCanon
+                }
+            }
+
+            val latest = rootCanonical.listFiles()
                 ?.filter { it.isDirectory }
+                ?.map { it.canonicalFile }
+                ?.filter { it.toPath().startsWith(rootPath) && it.toPath() != rootPath }
                 ?.maxByOrNull { it.lastModified() }
-        if (candidate != null && candidate.isDirectory) {
-            activeWorkDir = candidate
-            return candidate
+            if (latest != null) return latest
+
+            if (required) {
+                error("No active workspace found. Call prepare_workspace first or pass workDir.")
+            }
+            return null
         }
-        if (required) {
-            error("No active workspace found. Call prepare_workspace first or pass workDir.")
+
+        internal fun resolveSafeExportDir(exportDir: String, allowedRoots: List<File>): File {
+            require(exportDir.isNotBlank() && '\u0000' !in exportDir) {
+                "Invalid exportDir"
+            }
+            val destDir = File(exportDir).canonicalFile
+            val destPath = destDir.toPath()
+            val allowed = allowedRoots.map { it.canonicalFile.toPath() }
+                .any { base -> destPath.startsWith(base) }
+            require(allowed) {
+                "exportDir is outside allowed directories (workspace output or Downloads): $exportDir"
+            }
+            return destDir
         }
-        return null
+
+        internal fun copyOutputsSafely(
+            outputs: List<File>,
+            exportDir: String,
+            allowedRoots: List<File>
+        ): List<String> {
+            val destDir = resolveSafeExportDir(exportDir, allowedRoots)
+            if (!destDir.exists() && !destDir.mkdirs()) {
+                error("Cannot create exportDir: $exportDir")
+            }
+            val destDirPath = destDir.toPath()
+            val copiedPaths = mutableListOf<String>()
+            outputs.forEach { outFile ->
+                val srcCanon = outFile.canonicalFile
+                val dest = File(destDir, outFile.name).canonicalFile
+                require(dest.toPath().startsWith(destDirPath)) {
+                    "Output filename escapes exportDir: ${outFile.name}"
+                }
+                val sameFile = srcCanon == dest ||
+                    (srcCanon.exists() && dest.exists() && runCatching {
+                        Files.isSameFile(srcCanon.toPath(), dest.toPath())
+                    }.getOrDefault(false))
+                if (!sameFile) {
+                    srcCanon.copyTo(dest, overwrite = true)
+                }
+                copiedPaths += dest.absolutePath
+            }
+            return copiedPaths
+        }
+
+        internal fun applySmaliEdit(
+            path: String,
+            existing: String,
+            content: String?,
+            target: String?,
+            replacement: String?
+        ): String {
+            require(!(content != null && (target != null || replacement != null))) {
+                "Provide either 'content' or both 'target' and 'replacement', not both."
+            }
+            return when {
+                content != null -> content
+                target != null && replacement != null -> {
+                    require(target.isNotEmpty()) { "Target snippet must not be empty" }
+                    val firstIdx = existing.indexOf(target)
+                    require(firstIdx >= 0) { "Target snippet not found in $path" }
+                    val secondIdx = existing.indexOf(target, firstIdx + target.length)
+                    require(secondIdx < 0) {
+                        "Target snippet matched multiple locations in $path; provide a more specific target."
+                    }
+                    existing.substring(0, firstIdx) + replacement + existing.substring(firstIdx + target.length)
+                }
+                else -> throw IllegalArgumentException("Provide either 'content' or both 'target' and 'replacement'.")
+            }
+        }
     }
 
+    private fun resolveWorkDir(explicit: String?, required: Boolean = true): File? {
+        val resolved = resolveWorkDirContained(
+            rootDir = Workspace.rootDir(ctx),
+            explicit = explicit,
+            activeWorkDir = activeWorkDir,
+            required = required
+        )
+        if (resolved != null) {
+            activeWorkDir = resolved
+        }
+        return resolved
+    }
+
+    private fun allowedExportRoots(workDir: File): List<File> = listOfNotNull(
+        Workspace.outputDir(workDir),
+        runCatching { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) }.getOrNull()
+    )
+
     private fun resolveSafePath(baseDir: File, relativeOrChild: String): File {
+        require('\u0000' !in relativeOrChild) {
+            "Path contains null byte: $relativeOrChild"
+        }
         val raw = File(relativeOrChild)
         val resolved = if (raw.isAbsolute) raw.canonicalFile else File(baseDir, relativeOrChild).canonicalFile
         val basePath = baseDir.canonicalFile.toPath()
@@ -271,7 +394,8 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
                         ?: throw IllegalArgumentException("OTHER_JAR requires paths=['/path/to/target.jar'].")
                     val name = File(target).name
                     val logical = name.removeSuffix(".jar").replace(Regex("[^A-Za-z0-9._-]"), "_")
-                        .ifEmpty { "input" }
+                        .takeIf { it.isNotEmpty() && it != "." && it != ".." }
+                        ?: "input"
                     listOf(
                         PrepareWorkspaceUseCase.Input.JarInput(
                             logicalName = logical,
@@ -285,7 +409,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             val session = PrepareWorkspaceUseCase(ctx).invoke(
                 PrepareWorkspaceUseCase.Input(mode = workMode, inputs = jarInputs)
             )
-            val wd = File(session.workDir)
+            val wd = File(session.workDir).canonicalFile
             activeWorkDir = wd
 
             buildJsonObject {
@@ -411,17 +535,29 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             val file = resolveSafePath(wd, path)
             require(file.isFile) { "File not found: $path" }
 
-            val newText = when {
-                content != null -> content
-                target != null && replacement != null -> {
-                    val existing = file.readText()
-                    require(target in existing) { "Target snippet not found in $path" }
-                    existing.replace(target, replacement)
-                }
-                else -> throw IllegalArgumentException("Provide either 'content' or both 'target' and 'replacement'.")
-            }
+            val existing = if (content == null) file.readText() else ""
+            val newText = applySmaliEdit(path, existing, content, target, replacement)
 
-            file.writeText(newText)
+            val tmp = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(newText, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: Throwable) {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
+            }
             val markedDex = markContainingDexIfAny(wd, file)
             LogSink.i("MCP", "write_smali ${file.relativeTo(wd).path} markedDex=$markedDex")
 
@@ -555,19 +691,12 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
                 includeToolboxApk = includeToolboxApk
             )
 
-            val copiedPaths = mutableListOf<String>()
-            if (!exportDir.isNullOrBlank()) {
+            val copiedPaths = if (!exportDir.isNullOrBlank()) {
                 withContext(Dispatchers.IO) {
-                    val destDir = File(exportDir)
-                    if (!destDir.exists() && !destDir.mkdirs()) {
-                        error("Cannot create exportDir: $exportDir")
-                    }
-                    res.outputs.forEach { outFile ->
-                        val dest = File(destDir, outFile.name)
-                        outFile.copyTo(dest, overwrite = true)
-                        copiedPaths += dest.absolutePath
-                    }
+                    copyOutputsSafely(res.outputs, exportDir, allowedExportRoots(wd))
                 }
+            } else {
+                emptyList()
             }
 
             buildJsonObject {

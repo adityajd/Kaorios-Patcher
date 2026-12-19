@@ -24,12 +24,13 @@ object AppPkgManagerPatch {
             "Landroid/content/pm/InstallSourceInfo;"
 
     private val METHOD_RE = Regex(
-        "(\\.method[^\\n]*?hasSystemFeature\\(Ljava/lang/String;I\\)Z.*?\\.end method)",
-        RegexOption.DOT_MATCHES_ALL
+        "(\\.method[^\\r\\n]*?hasSystemFeature\\(Ljava/lang/String;I\\)Z.*?^[ \\t]*\\.end method[ \\t\\r]*)",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.MULTILINE)
     )
-    private val REGISTER_DIRECTIVE = Regex("\\.(registers|locals)\\s+(\\d+)([^\\n]*)")
+    private val REGISTER_DIRECTIVE = Regex("\\.(registers|locals)\\s+(\\d+)([^\\r\\n]*)")
 
     fun patch(content: String, update: Boolean = false): Pair<String, Boolean> {
+        val nl = if ("\r\n" in content) "\r\n" else "\n"
         val match = METHOD_RE.find(content) ?: error("hasSystemFeature(Ljava/lang/String;I)Z method not found in ApplicationPackageManager")
         var methodBody = match.groupValues[1]
 
@@ -38,19 +39,20 @@ object AppPkgManagerPatch {
                 val (upgraded, extraChanged) = patchInstallerMethods(content)
                 verify(upgraded)
                 return upgraded to extraChanged
-            } catch (e: IllegalArgumentException) {
+            } catch (e: RuntimeException) {
+                if (e !is IllegalArgumentException && e !is IllegalStateException) throw e
                 require(update) { e.message ?: "ApplicationPackageManager: invalid existing hook" }
             }
             val hookRe = Regex(
-                "(?m)^[ \\t]*invoke-static(?:/range)?[^\\n]*KaoriosHook;->hasSystemFeature[^\\n]*\\n" +
-                    "[ \\t]*move-result-object\\s+[vp]\\d+\\n" +
-                    "(?:\\s*\\n)*" +
-                    "[ \\t]*if-eqz[^\\n]*\\n" +
-                    "[ \\t]*invoke-virtual(?:/range)?[^\\n]*Boolean;->booleanValue\\(\\)Z\\n" +
-                    "[ \\t]*move-result\\s+[vp]\\d+\\n" +
-                    "[ \\t]*return\\s+[vp]\\d+\\n" +
-                    "(?:\\s*\\n)*" +
-                    "[ \\t]*$LABEL[^\\n]*\\n?"
+                "(?m)^[ \\t]*invoke-static(?:/range)?[^\\r\\n]*KaoriosHook;->hasSystemFeature[^\\r\\n]*\\r?\\n" +
+                    "[ \\t]*move-result-object\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:\\s*\\r?\\n)*" +
+                    "[ \\t]*if-eqz[^\\r\\n]*\\r?\\n" +
+                    "[ \\t]*invoke-virtual(?:/range)?[^\\r\\n]*Boolean;->booleanValue\\(\\)Z[ \\t]*\\r?\\n" +
+                    "[ \\t]*move-result\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "[ \\t]*return\\s+[vp]\\d+[ \\t]*\\r?\\n" +
+                    "(?:\\s*\\r?\\n)*" +
+                    "[ \\t]*$LABEL[^\\r\\n]*(?:\\r?\\n)?"
             )
             val stripped = KeystorePatch.removeLegacyRegisterHook(methodBody, hookRe, 3)
             val strippedContent = content.substring(0, match.range.first) + stripped + content.substring(match.range.last + 1)
@@ -83,7 +85,16 @@ object AppPkgManagerPatch {
             p2Num = newCount - paramCount + 2
         }
 
-        val newDirective = ".$directive $newCount${regMatch.groupValues[3]}"
+        require(scratchNum in 0..255) {
+            "ApplicationPackageManager: scratch register v$scratchNum exceeds 8-bit encoding limit"
+        }
+        require(p1Num <= 65535 && p2Num <= 65535) {
+            "ApplicationPackageManager: parameter registers exceed 16-bit encoding limit"
+        }
+
+        val updatedRegMatch = REGISTER_DIRECTIVE.find(methodBody)
+            ?: error(".registers or .locals directive missing after canonicalization in hasSystemFeature")
+        val newDirective = ".$directive $newCount${updatedRegMatch.groupValues[3]}"
         val label = SmaliOps.uniqueLabel(LABEL, methodBody)
 
         val invokeStatic = if (p1Num > 15 || p2Num > 15) {
@@ -97,15 +108,24 @@ object AppPkgManagerPatch {
             "invoke-virtual {$scratch}, Ljava/lang/Boolean;->booleanValue()Z"
         }
 
-        val inject = "\n    $invokeStatic\n    move-result-object $scratch\n\n" +
-            "    if-eqz $scratch, $label\n    $invokeVirtual\n    move-result $scratch\n" +
-            "    return $scratch\n\n    $label"
+        val withDirective = methodBody.substring(0, updatedRegMatch.range.first) +
+            newDirective +
+            methodBody.substring(updatedRegMatch.range.last + 1)
+        val dirEnd = updatedRegMatch.range.first + newDirective.length
+        val lineEndAfterDir = withDirective.indexOf('\n', dirEnd).let {
+            if (it < 0) withDirective.length else it + 1
+        }
+        val injectAt = SmaliOps.scratchEntryOffset(withDirective, lineEndAfterDir)
+        val inject = "    $invokeStatic$nl    move-result-object $scratch$nl$nl" +
+            "    if-eqz $scratch, $label$nl    $invokeVirtual$nl    move-result $scratch$nl" +
+            "    return $scratch$nl$nl    $label$nl"
 
-        val newMethod = methodBody.substring(0, regMatch.range.first) +
-            newDirective + inject +
-            methodBody.substring(regMatch.range.last + 1)
+        val newMethod = withDirective.substring(0, injectAt) +
+            inject +
+            withDirective.substring(injectAt)
         val updatedContent = content.substring(0, match.range.first) + newMethod + content.substring(match.range.last + 1)
         val (finalContent, _) = patchInstallerMethods(updatedContent)
+        verify(finalContent)
         return finalContent to true
     }
 
@@ -178,23 +198,67 @@ object AppPkgManagerPatch {
             "ApplicationPackageManager: invalid hasSystemFeature hook control flow"
         }
         val label = sequence!!.groups["label"]!!.value
-        require(Regex("(?m)^\\s*${Regex.escape(label)}\\s*$").findAll(body).count() == 1) {
+        require(Regex("(?m)^\\s*${Regex.escape(label)}[ \\t\\r]*$").findAll(body).count() == 1) {
             "ApplicationPackageManager: stock branch target is not unique"
         }
-        val prefix = Regex("(?m)^\\s*\\.(?:method|registers|locals|param|line)\\b[^\\n]*$")
-            .replace(body.substring(0, sequence.range.first), "")
-        require(prefix.isBlank()) { "ApplicationPackageManager: hook is after stock logic" }
+        require(hasOnlyPreambleBefore(body.substring(0, sequence.range.first))) {
+            "ApplicationPackageManager: hook is after stock logic"
+        }
 
         for ((sig, hookDesc, name) in listOf(
             Triple(INSTALLER_PKG_SIG, INSTALLER_PKG_HOOK, "getInstallerPackageName"),
             Triple(INSTALL_SOURCE_INFO_SIG, INSTALL_SOURCE_INFO_HOOK, "getInstallSourceInfo")
         )) {
             val span = SmaliOps.findMethodSpanBySig(content, sig) ?: continue
-            val retCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(span.body).count()
+            val retRe = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+            val returns = retRe.findAll(span.body).toList()
             val hookCnt = span.body.split(hookDesc).size - 1
-            require(retCnt > 0 && hookCnt == retCnt) {
+            require(returns.isNotEmpty() && hookCnt == returns.size) {
                 "ApplicationPackageManager: $name incomplete hook coverage"
             }
+            val expectedRangeSize = if (hookDesc == INSTALLER_PKG_HOOK) 1 else 2
+            val gap = "(?:\\r?\\n[ \\t]*(?:\\.line\\b[^\\r\\n]*|#[^\\r\\n]*)?)*\\r?\\n"
+            for (ret in returns) {
+                val reg = Regex.escape(ret.groupValues[1])
+                val preceding = span.body.substring(0, ret.range.first)
+                val siteRe = Regex(
+                    "invoke-static/range\\s*\\{v(\\d+)\\s*\\.\\.\\s*v(\\d+)\\},\\s*" +
+                        Regex.escape(hookDesc) + gap +
+                        "[ \\t]*move-result-object[ \\t]+$reg[ \\t]*(?:#[^\\r\\n]*)?" +
+                        "(?:\\r?\\n[ \\t]*(?:\\.line\\b[^\\r\\n]*|#[^\\r\\n]*)?)*\\z"
+                )
+                val site = siteRe.find(preceding)
+                    ?: error("ApplicationPackageManager: $name hook does not directly feed return-object ${ret.groupValues[1]}")
+                require(site.groupValues[2].toInt() - site.groupValues[1].toInt() == expectedRangeSize) {
+                    "ApplicationPackageManager: $name invalid invoke-static/range arity"
+                }
+            }
         }
+    }
+
+    private fun hasOnlyPreambleBefore(prefix: String): Boolean {
+        var annotationDepth = 0
+        for (line in prefix.split(Regex("\\r?\\n"))) {
+            val t = line.trim()
+            if (annotationDepth > 0) {
+                when {
+                    t.startsWith(".annotation ") || t == ".annotation" ||
+                        t.startsWith(".subannotation ") || t == ".subannotation" -> annotationDepth++
+                    t.startsWith(".end annotation") || t.startsWith(".end subannotation") -> annotationDepth--
+                }
+                continue
+            }
+            if (t.isEmpty() || t.startsWith("#")) continue
+            when {
+                t.startsWith(".annotation ") || t == ".annotation" ||
+                    t.startsWith(".subannotation ") || t == ".subannotation" -> annotationDepth++
+                t.startsWith(".method ") || t.startsWith(".registers ") || t.startsWith(".locals ") ||
+                    t.startsWith(".param ") || t == ".param" || t.startsWith(".end param") ||
+                    t.startsWith(".line ") || t.startsWith(".local ") || t.startsWith(".end local") ||
+                    t.startsWith(".restart local") || t.startsWith(".prologue") || t.startsWith(".epilogue") -> Unit
+                else -> return false
+            }
+        }
+        return annotationDepth == 0
     }
 }

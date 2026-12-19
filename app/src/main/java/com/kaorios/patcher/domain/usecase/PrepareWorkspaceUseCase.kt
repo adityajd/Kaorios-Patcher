@@ -2,6 +2,7 @@ package com.kaorios.patcher.domain.usecase
 
 import android.content.Context
 import android.net.Uri
+import com.kaorios.patcher.R
 import com.kaorios.patcher.data.dex.Baksmali
 import com.kaorios.patcher.data.dex.DexIo
 import com.kaorios.patcher.data.dex.DexRedivision
@@ -9,13 +10,13 @@ import com.kaorios.patcher.data.jar.JarArchiver
 import com.kaorios.patcher.data.jar.JarDiagnostics
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
-import com.kaorios.patcher.R
 import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.model.DexEditedEntry
 import com.kaorios.patcher.domain.model.JarSlot
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.domain.model.WorkSession
 import com.kaorios.patcher.util.FileIo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -142,14 +143,17 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
         totalJars: Int
     ) {
         val entries = linkedMapOf<String, DexEditedEntry>()
-        dexFiles.forEachIndexed { idx, dex ->
+        dexFiles.forEachIndexed { _, dex ->
             val dexName = dex.nameWithoutExtension
             val started = System.currentTimeMillis()
             progress(ctx.getString(R.string.build_decompile_fmt, dexName), slotIndex, totalJars)
-            val loaded = runCatching { DexIo.load(dex) }.getOrElse {
-                LogSink.e("Prepare", "Load dex ${dex.name} failed", it)
-                entries[dexName] = DexEditedEntry(value = 0, version = DexIo.DEFAULT_DEX_VERSION)
-                return@forEachIndexed
+            val loaded = try {
+                DexIo.load(dex)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                LogSink.e("Prepare", "Load dex ${dex.name} failed", e)
+                throw IllegalStateException("Failed to load ${dex.name}: ${e.message}", e)
             }
             val outDir = FileIo.ensureDir(File(dexDecompDir, dexName))
             val count = Baksmali.decompile(loaded, outDir) { cur, tot ->
@@ -173,11 +177,16 @@ class PrepareWorkspaceUseCase(private val ctx: Context) {
         // 1) Decompile tất cả dex vào cùng thư mục `classes/` (tạm — sẽ bị redivide sau).
         val merged = FileIo.ensureDir(File(dexDecompDir, "classes"))
         var highestVer = DexIo.DEFAULT_DEX_VERSION
-        dexFiles.forEachIndexed { idx, dex ->
+        dexFiles.forEachIndexed { _, dex ->
             val started = System.currentTimeMillis()
             progress(ctx.getString(R.string.build_decompile_fmt, dex.name), slotIndex, totalJars)
-            val loaded = runCatching { DexIo.load(dex) }.getOrElse {
-                LogSink.e("Prepare", "Load dex ${dex.name} failed", it); return@forEachIndexed
+            val loaded = try {
+                DexIo.load(dex)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                LogSink.e("Prepare", "Load dex ${dex.name} failed", e)
+                throw IllegalStateException("Failed to load ${dex.name}: ${e.message}", e)
             }
             if (loaded.version > highestVer) highestVer = loaded.version
             val count = Baksmali.decompile(loaded, merged) { cur, tot ->

@@ -1,9 +1,11 @@
 package com.kaorios.patcher.data.dex
 
 import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.util.FileIo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 /**
  * Phân phối lại smali đã giải nén vào các thư mục `classes/`, `classes2/`, `classes3/`… theo
@@ -14,13 +16,14 @@ import java.io.File
  * - Sort theo relative path; ties break bằng size giảm dần.
  * - Bin-packing: thử bucket cuối (locality), rồi các bucket khác, cuối cùng tạo bucket mới.
  * - Sort buckets theo số method giảm dần, đặt tên `classes`, `classes2`, `classes3`, …
- * - Move file bằng rename (fallback copy+delete).
+ * - Stage toàn bộ vào thư mục tạm trước khi thay thế các thư mục `classesN/` cũ (có rollback).
  */
 object DexRedivision {
 
     private const val TAG = "DexRedivision"
     private const val FNV_OFFSET: Long = -3750763034362895579L
     private const val FNV_PRIME: Long = 1099511628211L
+    private val CLASSES_DIR_RE = Regex("^classes(\\d*)$", RegexOption.IGNORE_CASE)
 
     fun hash64(s: String): Long {
         var h = FNV_OFFSET
@@ -48,7 +51,8 @@ object DexRedivision {
 
     /**
      * Phân phối toàn bộ smali trong `<dexDecompDir>/<mergedSubdirName>/` thành nhiều thư mục
-     * `<dexDecompDir>/classes[N]/`. Sau khi xong, thư mục merged gốc bị xoá.
+     * `<dexDecompDir>/classes[N]/`. Sau khi swap thành công, thư mục merged gốc và các thư mục
+     * `classesN/` cũ bị xoá.
      *
      * @return tên các thư mục đã tạo (theo thứ tự — `classes` nhiều method nhất ở đầu).
      */
@@ -58,11 +62,13 @@ object DexRedivision {
         limit: Int,
         onProgress: (stage: String, current: Int, total: Int) -> Unit = { _, _, _ -> }
     ): List<String> = withContext(Dispatchers.IO) {
+        require(limit > 0) { "Redivision limit must be positive: $limit" }
         val mergedRoot = File(dexDecompDir, mergedSubdirName)
         require(mergedRoot.isDirectory) { "Merged dir does not exist: $mergedRoot" }
 
-        // 1) List all smali
+        // 1) List all smali (fail closed on unreadable directories)
         val allFiles = mergedRoot.walkTopDown()
+            .onFail { _, ex -> throw ex }
             .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             .toList()
         val total = allFiles.size
@@ -110,41 +116,98 @@ object DexRedivision {
         buckets.sortByDescending { it.methods.size }
 
         val names = (1..buckets.size).map { i -> if (i == 1) "classes" else "classes$i" }
-        LogSink.i(TAG, "Created ${buckets.size} bucket(s): " +
-            buckets.mapIndexed { i, b -> "${names[i]}(m=${b.methods.size},f=${b.fields.size})" }
-                .joinToString())
+        LogSink.i(
+            TAG,
+            "Created ${buckets.size} bucket(s): " +
+                buckets.mapIndexed { i, b -> "${names[i]}(m=${b.methods.size},f=${b.fields.size})" }
+                    .joinToString()
+        )
 
-        // 5) Di chuyển file sang layout mới. Dùng thư mục tạm để tránh collision với `classes/` đang tồn tại.
-        val tempRoot = File(dexDecompDir, ".rediv_tmp").apply { deleteRecursively(); mkdirs() }
-        val totalMove = buckets.sumOf { it.files.size }
-        var moved = 0
-        onProgress("Move smali", 0, totalMove)
+        // 5) Stage full output into tempRoot by copying so mergedRoot & existing classesN remain intact on failure.
+        val tempRoot = File(dexDecompDir, ".rediv_tmp")
+        val backupRoot = File(dexDecompDir, ".rediv_bak")
+        FileIo.deleteRecursively(tempRoot)
+        FileIo.deleteRecursively(backupRoot)
+        FileIo.ensureDir(tempRoot)
+        var keepBackup = false
+        try {
+            val totalMove = buckets.sumOf { it.files.size }
+            var stagedCount = 0
+            onProgress("Move smali", 0, totalMove)
 
-        buckets.forEachIndexed { i, b ->
-            val dexDir = File(tempRoot, names[i]).apply { mkdirs() }
-            for (sf in b.files) {
-                val rel = sf.file.relativeTo(mergedRoot).path
-                val dest = File(dexDir, rel)
-                dest.parentFile?.mkdirs()
-                if (!sf.file.renameTo(dest)) {
+            buckets.forEachIndexed { i, b ->
+                val dexDir = FileIo.ensureDir(File(tempRoot, names[i]))
+                val dexCanonical = dexDir.canonicalFile.toPath().normalize()
+                for (sf in b.files) {
+                    val rel = sf.file.relativeTo(mergedRoot).path
+                    val dest = File(dexDir, rel)
+                    val destCanonical = dest.canonicalFile.toPath().normalize()
+                    require(destCanonical.startsWith(dexCanonical) && destCanonical != dexCanonical) {
+                        "Unsafe smali destination during redivision: $rel"
+                    }
+                    dest.parentFile?.let(FileIo::ensureDir)
                     sf.file.copyTo(dest, overwrite = true)
-                    sf.file.delete()
+                    stagedCount++
+                    if (stagedCount % 500 == 0 || stagedCount == totalMove) {
+                        onProgress("Move smali", stagedCount, totalMove)
+                    }
                 }
-                moved++
-                if (moved % 500 == 0 || moved == totalMove) onProgress("Move smali", moved, totalMove)
             }
-        }
 
-        // 6) Xóa mergedRoot cũ (đã rỗng), move các thư mục trong tempRoot ra ngang với dexDecompDir.
-        mergedRoot.deleteRecursively()
-        tempRoot.listFiles()?.forEach { sub ->
-            val target = File(dexDecompDir, sub.name)
-            if (!sub.renameTo(target)) {
-                sub.copyRecursively(target, overwrite = true)
-                sub.deleteRecursively()
+            // 6) Verify staged directories before touching originals.
+            val stagedDirs = tempRoot.listFiles()
+                ?: throw IOException("Failed to list staging directory: ${tempRoot.absolutePath}")
+            val stagedNames = stagedDirs.map { it.name }.toSet()
+            check(stagedDirs.size == names.size && stagedNames == names.toSet()) {
+                "Staging mismatch: expected=${names.sorted()}, actual=${stagedNames.sorted()}"
+            }
+
+            val existingClassesDirs = (dexDecompDir.listFiles()
+                ?: throw IOException("Failed to list directory: ${dexDecompDir.absolutePath}"))
+                .filter { it.isDirectory && CLASSES_DIR_RE.matches(it.name) }
+
+            // Swap existing classesN -> backupRoot, then tempRoot/classesN -> dexDecompDir/classesN (rollback on failure).
+            val movedToBackup = mutableListOf<Pair<File, File>>()
+            val movedToTarget = mutableListOf<File>()
+            try {
+                if (existingClassesDirs.isNotEmpty()) {
+                    FileIo.ensureDir(backupRoot)
+                    for (oldDir in existingClassesDirs) {
+                        val bak = File(backupRoot, oldDir.name)
+                        FileIo.moveAtomically(oldDir, bak)
+                        movedToBackup.add(oldDir to bak)
+                    }
+                }
+                for (sub in stagedDirs.sortedBy { it.name }) {
+                    val target = File(dexDecompDir, sub.name)
+                    FileIo.moveAtomically(sub, target)
+                    movedToTarget.add(target)
+                }
+            } catch (t: Throwable) {
+                for (target in movedToTarget.asReversed()) {
+                    runCatching { FileIo.deleteRecursively(target) }
+                }
+                for ((oldDir, bak) in movedToBackup.asReversed()) {
+                    runCatching { FileIo.moveAtomically(bak, oldDir) }
+                        .onFailure { keepBackup = true }
+                }
+                throw t
+            }
+
+            // Commit succeeded: remove backup and original mergedRoot (if it was outside existingClassesDirs).
+            runCatching { FileIo.deleteRecursively(backupRoot) }
+                .onFailure { LogSink.w(TAG, "Failed to remove backup dir ${backupRoot.absolutePath}: ${it.message}") }
+            if (mergedRoot.exists()) {
+                FileIo.deleteRecursively(mergedRoot)
+            }
+        } finally {
+            runCatching { FileIo.deleteRecursively(tempRoot) }
+                .onFailure { LogSink.w(TAG, "Failed to clean staging dir ${tempRoot.absolutePath}: ${it.message}") }
+            if (!keepBackup && backupRoot.exists()) {
+                runCatching { FileIo.deleteRecursively(backupRoot) }
+                    .onFailure { LogSink.w(TAG, "Failed to clean backup dir ${backupRoot.absolutePath}: ${it.message}") }
             }
         }
-        tempRoot.deleteRecursively()
 
         LogSink.i(TAG, "Redivide complete — ${names.size} dex folder(s)")
         names

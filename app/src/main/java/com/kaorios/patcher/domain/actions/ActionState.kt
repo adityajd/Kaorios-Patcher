@@ -1,6 +1,7 @@
 package com.kaorios.patcher.domain.actions
 
 import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.util.FileIo
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -32,16 +33,17 @@ object ActionState {
     fun read(workDir: File): State {
         val f = file(workDir)
         if (!f.exists()) return State()
-        return runCatching { json.decodeFromString<State>(f.readText()) }
+        return runCatching { json.decodeFromString<State>(f.readText(Charsets.UTF_8)) }
             .onFailure { LogSink.w("ActionState", "Parse $FILE_NAME failed", it) }
             .getOrElse { State() }
     }
 
     @Synchronized
     fun write(workDir: File, state: State) {
-        file(workDir).writeText(json.encodeToString(State.serializer(), state))
+        FileIo.writeTextAtomically(file(workDir), json.encodeToString(State.serializer(), state))
     }
 
+    @Synchronized
     fun setScriptTag(workDir: File, scriptId: String, tag: String) {
         val s = read(workDir)
         s.scripts[scriptId] = ScriptEntry(tag)

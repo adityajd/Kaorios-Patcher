@@ -50,9 +50,9 @@ object TargetPatcher {
     val HOOK_TARGETS: Set<String> = TARGETS.keys
 
     private val CLASS_DECLARATION = Regex(
-        "(?m)^\\.class[ \\t]+(?:[^\\r\\n]*?[ \\t]+)?(L[^\\s;]+;)[ \\t]*$"
+        "(?m)^\\.class[ \\t]+(?:[^\\r\\n]*?[ \\t]+)?(L[^\\s;]+;)[ \\t\\r]*$"
     )
-    private val METHOD_HEADERS = Regex("(?m)^\\.method[^\\n]*?\\s+([^\\s(]+\\([^\\n]*)$")
+    private val METHOD_HEADERS = Regex("(?m)^\\.method[^\\r\\n]*?[ \\t]+([^\\s(]+\\([^\\r\\n]*?)[ \\t\\r]*$")
 
     fun isTarget(filename: String): Boolean = filename in TARGETS
 

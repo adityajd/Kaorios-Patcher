@@ -112,6 +112,7 @@ fun SmaliEditorScreen(
     var showStringsList by remember { mutableStateOf(false) }
     var referenceDialog by remember { mutableStateOf<ReferenceResult?>(null) }
     var showDirtyConfirm by remember { mutableStateOf(false) }
+    var savingAndExiting by remember { mutableStateOf(false) }
     var showCopyDialog by remember { mutableStateOf(false) }
     var showJavaViewPicker by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -350,11 +351,17 @@ fun SmaliEditorScreen(
             title = { Text(stringResource(R.string.editor_dirty_confirm_title)) },
             text = { Text(stringResource(R.string.editor_dirty_confirm_body_fmt, state.fileName)) },
             confirmButton = {
-                TextButton(onClick = {
-                    showDirtyConfirm = false
-                    vm.save()
-                    onBack()
-                }) { Text(stringResource(R.string.editor_dirty_save_exit)) }
+                TextButton(
+                    enabled = !savingAndExiting,
+                    onClick = {
+                        showDirtyConfirm = false
+                        savingAndExiting = true
+                        vm.saveAndExit { ok ->
+                            savingAndExiting = false
+                            if (ok) onBack()
+                        }
+                    }
+                ) { Text(stringResource(R.string.editor_dirty_save_exit)) }
             },
             dismissButton = {
                 Row {

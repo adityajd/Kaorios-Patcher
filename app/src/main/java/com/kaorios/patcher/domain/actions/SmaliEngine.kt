@@ -1,6 +1,7 @@
 package com.kaorios.patcher.domain.actions
 
 import com.kaorios.patcher.data.log.LogSink
+import com.kaorios.patcher.domain.actions.smali.SmaliOps
 import java.io.File
 
 /**
@@ -275,8 +276,30 @@ object SmaliEngine {
         val declared = m.groupValues[3].toInt()
         val params = paramRegisterCount(method.header, methodSignature(method.header))
         val locals = if (kind == "registers") declared - params else declared
+        require(locals >= 0) {
+            "Invalid register allocation in ${methodName(method)}: .$kind $declared, params=$params"
+        }
         if (locals >= needed) return
-        method.body[idx] = "${m.groupValues[1]}.$kind ${declared + (needed - locals)}"
+        val newDeclared = declared + (needed - locals)
+        val totalRegs = if (kind == "registers") newDeclared else newDeclared + params
+        require(newDeclared <= 255 && totalRegs <= 65535) {
+            "Register bump exceeds limit in ${methodName(method)}: .$kind $newDeclared (total=$totalRegs)"
+        }
+        val bodyText = method.body.joinToString("\n")
+        if (SmaliOps.hasRangeCrossingBoundary(bodyText, locals)) {
+            error("Cannot bump .$kind in ${methodName(method)}: /range crosses local/parameter boundary")
+        }
+        val canonical = SmaliOps.canonicalizeParamAliasesAtBase(bodyText, locals, params)
+        SmaliOps.verifyRegisterEncoding(canonical, totalRegs, params)
+        if (canonical != bodyText) {
+            val updatedLines = canonical.split("\n")
+            check(updatedLines.size == method.body.size) {
+                "Line count changed during canonicalization in ${methodName(method)}"
+            }
+            method.body.clear()
+            method.body.addAll(updatedLines)
+        }
+        method.body[idx] = "${m.groupValues[1]}.$kind $newDeclared"
     }
 
     /** Reject duplicate hooks before any new hook block is inserted. */
@@ -308,35 +331,46 @@ object SmaliEngine {
             "Duplicate KaoriosHook block in ${methodName(method)}"
         }
         var regIdx = -1
-        var lastEndAnnIdx = -1
+        var preambleEndIdx = -1
         var annDepth = 0
         for (i in method.body.indices) {
             val t = method.body[i].trim()
             if (t.isEmpty()) continue
             if (annDepth > 0) {
                 when {
-                    t.startsWith(".annotation ") -> annDepth++
-                    t == ".end annotation" -> {
+                    t.startsWith(".annotation ") || t == ".annotation" ||
+                        t.startsWith(".subannotation ") || t == ".subannotation" -> annDepth++
+                    t == ".end annotation" || t.startsWith(".end annotation ") ||
+                        t == ".end subannotation" || t.startsWith(".end subannotation ") -> {
                         annDepth--
-                        if (annDepth == 0) lastEndAnnIdx = i
-                    }
-                    t == ".end param" -> {
-                        // param annotations appear inside .param blocks
+                        if (annDepth == 0) preambleEndIdx = i
                     }
                 }
                 continue
             }
             when {
-                t.startsWith(".registers ") || t.startsWith(".locals ") -> if (regIdx < 0) regIdx = i
-                t.startsWith(".param ") || t == ".end param" || t.startsWith(".prologue") -> Unit
-                t.startsWith(".annotation ") -> annDepth++
-                t.startsWith(".subannotation ") -> annDepth++
-                t.startsWith(".line ") || t.startsWith("#") -> Unit
+                t.startsWith(".registers ") || t.startsWith(".locals ") -> {
+                    if (regIdx < 0) regIdx = i
+                    preambleEndIdx = i
+                }
+                t.startsWith(".param ") || t == ".param" || t == ".end param" -> {
+                    preambleEndIdx = i
+                }
+                t.startsWith(".annotation ") || t == ".annotation" ||
+                    t.startsWith(".subannotation ") || t == ".subannotation" -> {
+                    annDepth++
+                }
+                t.startsWith(".prologue") || t.startsWith(".line ") || t.startsWith("#") -> {
+                    if (regIdx >= 0) preambleEndIdx = i
+                }
                 else -> break
             }
         }
+        require(annDepth == 0) {
+            "Unterminated .annotation/.subannotation block in method ${methodName(method)}"
+        }
         val insertAfter = when {
-            lastEndAnnIdx >= 0 -> lastEndAnnIdx
+            preambleEndIdx >= 0 -> preambleEndIdx
             regIdx >= 0 -> regIdx
             else -> error("`.end annotation` or `.registers`/`.locals` not found in method ${methodName(method)}")
         }
@@ -476,10 +510,28 @@ object SmaliEngine {
         val indent = m.groupValues[1]
         val oldN = m.groupValues[2].toInt()
         val newN = oldN + 1
-        method.body[idx] = "$indent.registers $newN"
         val paramCount = paramRegisterCount(method.header, methodSignature(method.header))
         // Free register = register đầu tiên của params (sau khi +1 nó lùi về làm local).
         val freeIdx = oldN - paramCount
+        require(freeIdx >= 0 && newN <= 255) {
+            "Invalid register allocation in ${methodName(method)}: .registers $oldN, params=$paramCount"
+        }
+        val bodyText = method.body.joinToString("\n")
+        if (SmaliOps.hasRangeCrossingBoundary(bodyText, freeIdx)) {
+            error("Cannot bump .registers in ${methodName(method)}: /range crosses local/parameter boundary")
+        }
+        val canonical = SmaliOps.canonicalizeParamAliasesAtBase(bodyText, freeIdx, paramCount)
+        SmaliOps.verifyRegisterEncoding(canonical, newN, paramCount)
+        if (canonical != bodyText) {
+            val updatedLines = canonical.split("\n")
+            check(updatedLines.size == method.body.size) {
+                "Line count changed during canonicalization in ${methodName(method)}"
+            }
+            method.body.clear()
+            method.body.addAll(updatedLines)
+        }
+
+        method.body[idx] = "$indent.registers $newN"
         return "v$freeIdx"
     }
 
@@ -646,7 +698,7 @@ object SmaliEngine {
         return null
     }
 
-    /** const/4 vC,0x0 → aput (≤3 dòng) → return-object (≤3 dòng); C = chỉ số aput thứ 3. */
+    /** const/4 vC,0x0 → aput (≤3 dòng) → return-object (≤3 dòng); C = chỉ số aput thứ 3, retReg = arr. */
     private fun findTightConst4AputReturn(
         body: List<String>
     ): Quadruple<Int, Int, String, String>? {
@@ -655,15 +707,22 @@ object SmaliEngine {
         val returnRe = Regex("""^\s*return-object\s+([vp]\d+)\s*$""")
         var i = 0
         while (i < body.size - 2) {
-            if (constRe.matchEntire(body[i]) != null) {
+            val cm = constRe.matchEntire(body[i])
+            if (cm != null) {
+                val constReg = cm.groupValues[1]
                 val j = (i + 1..minOf(i + 3, body.size - 1)).firstOrNull { aputRe.matches(body[it]) }
                 if (j != null) {
                     val b = aputRe.matchEntire(body[j])!!
-                    val k = (j + 1..minOf(j + 3, body.size - 1)).firstOrNull { returnRe.matches(body[it]) }
-                    if (k != null) {
-                        val arr = b.groupValues[2]
-                        val retReg = returnRe.matchEntire(body[k])!!.groupValues[1]
-                        return Quadruple(j, k, arr, retReg)
+                    val arr = b.groupValues[2]
+                    val idxReg = b.groupValues[3]
+                    if (idxReg == constReg) {
+                        val k = (j + 1..minOf(j + 3, body.size - 1)).firstOrNull { returnRe.matches(body[it]) }
+                        if (k != null) {
+                            val retReg = returnRe.matchEntire(body[k])!!.groupValues[1]
+                            if (retReg == arr) {
+                                return Quadruple(j, k, arr, retReg)
+                            }
+                        }
                     }
                 }
             }
@@ -863,16 +922,136 @@ object SmaliEngine {
         method.body.addAll(aputIdx + 1, wrapHookBlock(hookText))
     }
 
+    private val KNOWN_HOOK_INVOKE_RE = Regex(
+        """^\s*invoke-(?:static|virtual|direct|interface)(?:/range)?\s+\{[^}]*\},\s*(?:L(?:android/security/kaorios|com/android/internal/util/kaorios|com/kousei/kaorios)/[^;\s]+;|L[^;\s]*(?:KaoriosHook|KaoriKeybox\w*|KaoriProps\w*|TrickyStore\w*|NTHooks|KeyboxHook\w*|AttestationHook\w*)[^;\s]*;)->"""
+    )
+    private val MOVE_RESULT_REG_RE = Regex("""^\s*move-result(?:-object|-wide)?\s+([vp]\d+)\s*$""")
+    private val LABEL_ONLY_RE = Regex("""^\s*(:[A-Za-z_$][A-Za-z0-9_$]*)\s*$""")
+
+    private fun isRemovableGapLine(trimmed: String): Boolean {
+        if (trimmed.isEmpty()) return true
+        if (trimmed.startsWith(".line")) return true
+        return trimmed.startsWith("#") &&
+            trimmed != "#Start KaoriosHook" &&
+            trimmed != "#End KaoriosHook"
+    }
+
     /**
-     * Xóa block hook Kaorios giữa `aput-object` chứng chỉ và `return-object`.
-     * Thứ tự: sequence chặt const/4; nếu không (đã chèn hook / ROM lỏng) thì tìm từ cuối file với
-     * khoảng giữa cho phép khối `#Start KaoriosHook` … `#End KaoriosHook`.
+     * Xoá CHỈ các block `#Start KaoriosHook` .. `#End KaoriosHook` hợp lệ hoặc các dòng
+     * invoke hook đã biết (kèm `move-result*` và guard early-return an toàn nếu có) trong
+     * khoảng dòng `[startInclusive, endExclusive)`. Không bao giờ xoá `noteDiskRead`,
+     * `.param`, `.annotation`, `.catch`, label hay invoke không phải hook.
+     */
+    fun removeRecognizedHooksInRange(
+        method: MutableMethod,
+        startInclusive: Int = 0,
+        endExclusive: Int = method.body.size,
+        hookInvokeRe: Regex = KNOWN_HOOK_INVOKE_RE
+    ): Int {
+        var removed = 0
+        var rangeEnd = endExclusive.coerceAtMost(method.body.size)
+        val rangeStart = startInclusive.coerceIn(0, rangeEnd)
+
+        // Pass 1: remove strictly paired #Start KaoriosHook .. #End KaoriosHook blocks.
+        var i = rangeStart
+        while (i < rangeEnd) {
+            if (method.body[i].trim() == "#Start KaoriosHook") {
+                val endIdx = ((i + 1) until rangeEnd).firstOrNull {
+                    method.body[it].trim() == "#End KaoriosHook"
+                }
+                if (endIdx == null) {
+                    LogSink.w("SmaliEngine", "Unterminated #Start KaoriosHook in ${methodName(method)} — skipped")
+                    i++
+                    continue
+                }
+                val blockSlice = method.body.subList(i, endIdx + 1)
+                if (blockSlice.any { it.trim().startsWith(".catch") }) {
+                    LogSink.w("SmaliEngine", "Hook block contains .catch in ${methodName(method)} — skipped")
+                    i = endIdx + 1
+                    continue
+                }
+                val count = endIdx - i + 1
+                repeat(count) { method.body.removeAt(i) }
+                rangeEnd -= count
+                removed += count
+                continue
+            }
+            i++
+        }
+
+        // Pass 2: remove explicitly matched known hook invokes (+ paired move-result* and safe early-return guard).
+        i = rangeStart
+        while (i < rangeEnd) {
+            val codeLine = SmaliOps.stripData(method.body[i])
+            if (!hookInvokeRe.containsMatchIn(codeLine)) {
+                i++
+                continue
+            }
+            var endIdx = i
+            var j = i + 1
+            while (j < rangeEnd && isRemovableGapLine(method.body[j].trim())) j++
+
+            val mrMatch = if (j < rangeEnd) MOVE_RESULT_REG_RE.matchEntire(SmaliOps.stripData(method.body[j])) else null
+            if (mrMatch != null) {
+                val resReg = mrMatch.groupValues[1]
+                endIdx = j
+                var k = j + 1
+                while (k < rangeEnd && isRemovableGapLine(method.body[k].trim())) k++
+                val ifRe = Regex("""^\s*if-(?:eqz|nez)\s+${Regex.escape(resReg)},\s*(:[A-Za-z_$][A-Za-z0-9_$]*)\s*$""")
+                val ifMatch = if (k < rangeEnd) ifRe.matchEntire(SmaliOps.stripData(method.body[k])) else null
+                if (ifMatch != null) {
+                    val targetLabel = ifMatch.groupValues[1]
+                    var r = k + 1
+                    while (r < rangeEnd && isRemovableGapLine(method.body[r].trim())) r++
+                    val retRe = Regex("""^\s*return(?:-object|-wide|-void)?(?:\s+${Regex.escape(resReg)})?\s*$""")
+                    val retOk = r < rangeEnd && retRe.matches(SmaliOps.stripData(method.body[r]))
+                    var l = if (retOk) r + 1 else -1
+                    if (retOk) {
+                        while (l < rangeEnd && isRemovableGapLine(method.body[l].trim())) l++
+                    }
+                    val lblOk = retOk && l < rangeEnd && LABEL_ONLY_RE.matchEntire(method.body[l].trim())?.groupValues?.get(1) == targetLabel
+                    val innerClean = lblOk && ((i + 1) until l).none { idx ->
+                        val t = method.body[idx].trim()
+                        t.startsWith(".catch") || (LABEL_ONLY_RE.matches(t) && idx != l)
+                    }
+                    val labelTokenRe = Regex(Regex.escape(targetLabel) + "(?![A-Za-z0-9_$])")
+                    val lblExternalRef = lblOk && method.body.indices.any { idx ->
+                        idx !in i..l && labelTokenRe.containsMatchIn(SmaliOps.stripData(method.body[idx]))
+                    }
+                    if (lblOk && innerClean && !lblExternalRef) {
+                        endIdx = l
+                    } else {
+                        // Guard is ambiguous or label is shared — fail closed instead of leaving broken register flow.
+                        LogSink.w("SmaliEngine", "Ambiguous hook guard for $resReg in ${methodName(method)} — skipped")
+                        i = j + 1
+                        continue
+                    }
+                }
+            }
+
+            if (method.body.subList(i, endIdx + 1).any { it.trim().startsWith(".catch") }) {
+                i = endIdx + 1
+                continue
+            }
+            val count = endIdx - i + 1
+            repeat(count) { method.body.removeAt(i) }
+            rangeEnd -= count
+            removed += count
+        }
+
+        return removed
+    }
+
+    /**
+     * Xóa CHỈ các hook Kaorios/#Start KaoriosHook..#End KaoriosHook hoặc invoke hook đã biết
+     * nằm giữa `aput-object` chứng chỉ và `return-object` cùng mảng.
+     * Tuyệt đối không xóa invoke lạ, label, hay handler ngoại lệ.
      */
     fun removeHookBetweenCertificateChainAputAndReturn(method: MutableMethod) {
         val pair = findCertificateChainAputReturnForRemoval(method.body) ?: return
         val (aIdx, rIdx) = pair
-        val toRemove = rIdx - aIdx - 1
-        if (toRemove > 0) repeat(toRemove) { method.body.removeAt(aIdx + 1) }
+        if (rIdx <= aIdx + 1) return
+        removeRecognizedHooksInRange(method, aIdx + 1, rIdx)
     }
 
     /**
@@ -912,28 +1091,39 @@ object SmaliEngine {
 
         // Mở rộng start lùi để bao `#Start KaoriosHook` (bỏ qua dòng trống trung gian).
         var startIdx = anchorIdx
+        var hasKaoriosStart = false
         run {
             var probe = anchorIdx - 1
             while (probe >= 0) {
                 val t = method.body[probe].trim()
                 if (t.isEmpty()) { probe--; continue }
-                if (t == "#Start KaoriosHook") { startIdx = probe }
+                if (t == "#Start KaoriosHook") {
+                    startIdx = probe
+                    hasKaoriosStart = true
+                }
                 break
             }
         }
 
-        val coreEnd = findEndOfKaoriFeatureOverridesBlock(method.body, anchorIdx)
-        if (coreEnd < 0) return
-
-        // Mở rộng end tới để bao `#End KaoriosHook` (bỏ qua dòng trống trung gian).
-        var endIdx = coreEnd
-        run {
-            var probe = coreEnd + 1
-            while (probe < method.body.size) {
-                val t = method.body[probe].trim()
-                if (t.isEmpty()) { probe++; continue }
-                if (t == "#End KaoriosHook") { endIdx = probe }
-                break
+        val endIdx = if (hasKaoriosStart) {
+            ((anchorIdx + 1) until method.body.size).firstOrNull {
+                method.body[it].trim() == "#End KaoriosHook"
+            } ?: return
+        } else {
+            val coreEnd = findEndOfKaoriFeatureOverridesBlock(method.body, anchorIdx)
+            if (coreEnd < 0) return
+            if (method.body[coreEnd].trim() == "#End KaoriosHook") {
+                coreEnd
+            } else {
+                var expanded = coreEnd
+                var probe = coreEnd + 1
+                while (probe < method.body.size) {
+                    val t = method.body[probe].trim()
+                    if (t.isEmpty()) { probe++; continue }
+                    if (t == "#End KaoriosHook") { expanded = probe }
+                    break
+                }
+                expanded
             }
         }
 
@@ -958,15 +1148,17 @@ object SmaliEngine {
     )
 
     private fun findEndOfKaoriFeatureOverridesBlock(body: List<String>, startIdx: Int): Int {
-        // Hook kết thúc tại label orphan `:cond_*` / `:goto_*` xuất hiện ngay sau `return` của hook
-        // (cho phép dòng trống/comment xen giữa — chịu được cả label đổi tên sau build cycle).
+        // Dừng nghiêm ngặt tại `#End KaoriosHook`; với block legacy không marker thì dừng tại
+        // label orphan `:cond_*` / `:goto_*` ngay sau `return` của hook.
         var i = startIdx
         while (i < body.size) {
             val line = body[i].trim()
+            if (line == "#End KaoriosHook") return i
             if (line.startsWith("return ")) {
                 var j = i + 1
                 while (j < body.size) {
                     val tn = body[j].trim()
+                    if (tn == "#End KaoriosHook") return j
                     if (tn.isEmpty() || tn.startsWith("#") || tn.startsWith(".line")) { j++; continue }
                     if (tn.startsWith(":cond_") || tn.startsWith(":goto_")) return j
                     break
@@ -1004,7 +1196,7 @@ object SmaliEngine {
 
     /** Đếm số register chứa params (kể cả wide là 2) + 1 cho `this` nếu không static. */
     fun paramRegisterCount(header: String, signature: String): Int {
-        val isStatic = header.contains(" static ")
+        val isStatic = Regex("\\bstatic\\b").containsMatchIn(header.substringBefore('('))
         val inside = signature.substringAfter('(').substringBefore(')')
         var n = if (isStatic) 0 else 1
         var i = 0
@@ -1012,13 +1204,16 @@ object SmaliEngine {
             when (inside[i]) {
                 'L' -> {
                     val end = inside.indexOf(';', i)
+                    require(end != -1) { "Malformed descriptor in method signature: $signature" }
                     n += 1; i = end + 1
                 }
                 '[' -> {
                     var j = i
                     while (j < inside.length && inside[j] == '[') j++
                     if (j < inside.length && inside[j] == 'L') {
-                        i = inside.indexOf(';', j) + 1
+                        val end = inside.indexOf(';', j)
+                        require(end != -1) { "Malformed array descriptor in method signature: $signature" }
+                        i = end + 1
                     } else {
                         i = j + 1
                     }

@@ -19,10 +19,10 @@ object InstrumentationPatch {
 
     private val HOOK_RE = Regex(
         "(?m)^[ \\t]*invoke-static(?:/range)?\\s*\\{p\\d+(?:\\s*\\.\\.\\s*p\\d+)?\\},\\s*" +
-            Regex.escape(HOOK) + "[ \\t]*(?:#.*)?$"
+            Regex.escape(HOOK) + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
     )
-    private val RETURN_RE = Regex("(?m)^[ \\t]*return-object\\s+[vp]\\d+")
-    private val ANY_RETURN_RE = Regex("(return-object\\s+[vp]\\d+\\s*)")
+    private val RETURN_RE = Regex("(?m)^[ \\t]*return-object[ \\t]+[vp]\\d+[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+    private val ANY_RETURN_RE = Regex("(?m)^([ \\t]*)(return-object[ \\t]+[vp]\\d+[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*)$")
     private val ARGS_RE = Regex("\\{([^}]*)\\}")
     private val STATIC_RE = Regex("\\bstatic\\b")
     private val REGISTER_DIRECTIVE = Regex("\\.(registers|locals)\\s+(\\d+)")
@@ -43,9 +43,10 @@ object InstrumentationPatch {
     }
 
     private fun patchMethod(text: String, methodName: String, defaultParam: String, update: Boolean): Pair<String, Boolean> {
+        val nl = if ("\r\n" in text) "\r\n" else "\n"
         // Neo theo dòng `.method`: signature trần cũng nằm trong call site, ví dụ
         // newApplication(Class, Context) được gọi từ overload ClassLoader.
-        val anchor = Regex("(?m)^\\.method[^\\n]* " + Regex.escape(methodName) + "[ \\t]*$").find(text)
+        val anchor = Regex("(?m)^\\.method[^\\r\\n]* " + Regex.escape(methodName) + "[ \\t\\r]*$").find(text)
             ?: error("$methodName anchor method not found in Instrumentation")
         val start = anchor.range.first
         val end = text.indexOf(".end method", start)
@@ -113,7 +114,9 @@ object InstrumentationPatch {
 
         var newBody = methodBody
         for (match in matches.reversed()) {
-            val inject = "$invoke\n\n    ${match.groupValues[1]}"
+            val indent = match.groupValues[1]
+            val retLine = match.groupValues[2]
+            val inject = "$indent$invoke$nl$nl$indent$retLine"
             newBody = newBody.substring(0, match.range.first) + inject + newBody.substring(match.range.last + 1)
         }
         return text.substring(0, start) + newBody + text.substring(end) to true
@@ -138,7 +141,7 @@ object InstrumentationPatch {
             "Instrumentation: KaoriosHook initContext hook not found in either newApplication method"
         }
 
-        val classAnchor = Regex("(?m)^\\.method[^\\n]* " + Regex.escape(METHOD_CLASS_CONTEXT) + "[ \\t]*$")
+        val classAnchor = Regex("(?m)^\\.method[^\\r\\n]* " + Regex.escape(METHOD_CLASS_CONTEXT) + "[ \\t\\r]*$")
             .find(content) ?: error("$METHOD_CLASS_CONTEXT anchor method not found in Instrumentation")
         val classHeaderEnd = content.indexOf('\n', classAnchor.range.first)
         val classHeader = content.substring(
@@ -153,7 +156,7 @@ object InstrumentationPatch {
                 val hook = Regex(
                     "(?m)^[ \\t]*invoke-static(?:/range)?\\s*\\{" +
                         Regex.escape(contextReg) + "(?:\\s*\\.\\.\\s*" + Regex.escape(contextReg) + ")?\\},\\s*" +
-                        Regex.escape(HOOK) + "[ \\t]*(?:#.*)?\\s*\\z"
+                        Regex.escape(HOOK) + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*\\s*\\z"
                 ).find(preceding)
                 require(hook != null) {
                     "Instrumentation: initContext must directly dominate each return with the Context parameter"

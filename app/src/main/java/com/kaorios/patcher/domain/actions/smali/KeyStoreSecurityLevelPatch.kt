@@ -39,10 +39,12 @@ object KeyStoreSecurityLevelPatch {
             changed = true
         }
 
-        SmaliOps.findMethodSpanBySig(text, INIT_SIG)?.let { initSpan ->
+        val initSpan = SmaliOps.findMethodSpanBySig(text, INIT_SIG)
+            ?: error("KeyStoreSecurityLevel.<init> anchor method not found")
+        run {
             var ibody = initSpan.body
-            if ("mSecurityLevelInt:I" !in ibody) {
-                val dmatch = Regex("(?m)^([ \\t]*)\\.(locals|registers)[ \\t]+(\\d+)([^\\n]*)").find(ibody)
+            if ("$KSL_CLASS_DESC->mSecurityLevelInt:I" !in ibody) {
+                val dmatch = Regex("(?m)^([ \\t]*)\\.(locals|registers)[ \\t]+(\\d+)([^\\r\\n]*)").find(ibody)
                     ?: error("KeyStoreSecurityLevel.<init>: register directive not found")
                 val cnt = dmatch.groupValues[3].toInt()
                 val base = if (dmatch.groupValues[2] == "locals") cnt else cnt - 2
@@ -75,7 +77,7 @@ object KeyStoreSecurityLevelPatch {
             }
         }
 
-        if ("setSecurityLevelInt(I)V" !in text) {
+        if (SmaliOps.findMethodSpanBySig(text, "setSecurityLevelInt(I)V") == null) {
             val setter = "$nl.method public setSecurityLevelInt(I)V$nl" +
                 "    .locals 0$nl$nl" +
                 "    iput p1, p0, $KSL_CLASS_DESC->mSecurityLevelInt:I$nl" +
@@ -134,9 +136,48 @@ object KeyStoreSecurityLevelPatch {
     }
 
     fun verify(content: String) {
-        require("mSecurityLevelInt:I" in content && "setSecurityLevelInt(I)V" in content) {
-            "KeyStoreSecurityLevel: missing mSecurityLevelInt state or setter"
+        val fieldRe = Regex("(?m)^\\.field\\b[^\\r\\n]*\\bmSecurityLevelInt:I\\b[ \\t\\r]*$")
+        require(fieldRe.containsMatchIn(content)) {
+            "KeyStoreSecurityLevel: missing mSecurityLevelInt:I field declaration"
         }
+
+        val initSpan = SmaliOps.findMethodSpanBySig(content, INIT_SIG)
+            ?: error("KeyStoreSecurityLevel: missing <init> method")
+        val initRets = Regex("(?m)^[ \\t]*return-void\\b[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
+            .findAll(initSpan.body).toList()
+        val initIputRe = Regex(
+            "(?m)^[ \\t]*iput\\s+[vp]\\d+,\\s*[vp]\\d+,\\s*" +
+                Regex.escape("$KSL_CLASS_DESC->mSecurityLevelInt:I") + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
+        )
+        require(initRets.isNotEmpty() && initIputRe.findAll(initSpan.body).count() >= initRets.size) {
+            "KeyStoreSecurityLevel: <init> must initialize mSecurityLevelInt:I before every return-void"
+        }
+        val initPrefix = initSpan.body
+        for (ret in initRets) {
+            val preceding = initPrefix.substring(0, ret.range.first)
+            val beforeRet = Regex(
+                "(?m)^[ \\t]*iput\\s+[vp]\\d+,\\s*[vp]\\d+,\\s*" +
+                    Regex.escape("$KSL_CLASS_DESC->mSecurityLevelInt:I") +
+                    "[ \\t]*(?:#[^\\r\\n]*)?(?:\\r?\\n[ \\t]*(?:\\.line\\b[^\\r\\n]*|#[^\\r\\n]*)?)*\\z"
+            )
+            require(beforeRet.containsMatchIn(preceding)) {
+                "KeyStoreSecurityLevel: <init> return-void not preceded by mSecurityLevelInt:I initialization"
+            }
+        }
+
+        val setterSpan = SmaliOps.findMethodSpanBySig(content, "setSecurityLevelInt(I)V")
+            ?: error("KeyStoreSecurityLevel: missing setSecurityLevelInt(I)V setter")
+        val setterIputRe = Regex(
+            "(?m)^[ \\t]*iput\\s+p1,\\s*p0,\\s*" +
+                Regex.escape("$KSL_CLASS_DESC->mSecurityLevelInt:I") + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
+        )
+        require(
+            setterIputRe.containsMatchIn(setterSpan.body) &&
+                Regex("(?m)^[ \\t]*return-void\\b").containsMatchIn(setterSpan.body)
+        ) {
+            "KeyStoreSecurityLevel: setSecurityLevelInt(I)V must write p1 to p0.mSecurityLevelInt:I and return"
+        }
+
         val gspan = SmaliOps.findMethodSpanBySig(content, GEN_SIG)
         require(gspan != null && gspan.body.split(KSL_MAYBE_GEN_HOOK).size - 1 == 1) {
             "KeyStoreSecurityLevel: generateKey missing maybeGenerateKey pre-hook"

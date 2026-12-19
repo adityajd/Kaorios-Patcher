@@ -4,6 +4,7 @@ import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.SmaliEngine
 import com.kaorios.patcher.domain.actions.smali.NameValueCachePatch
+import com.kaorios.patcher.domain.actions.smali.SmaliOps
 
 /**
  * Script "HideDevOptions" — ẩn Developer Options bằng cách chèn hook check vào các method
@@ -25,30 +26,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getString(Ljava/lang/String;)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                invoke-static {}, Landroid/provider/Settings${'$'}Config;->getContentResolver()Landroid/content/ContentResolver;
-
-                move-result-object v0
-
-                if-eqz v0, :cond_kaorios
-
-                invoke-virtual {v0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v1
-
-                invoke-static {v0, v1, p0}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v1
-
-                if-eqz v1, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertConfigStringHookIfMissing(m)
         },
 
         // === Settings$Global ===
@@ -58,26 +36,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -86,26 +45,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -114,26 +54,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         },
 
         ScriptOp(
@@ -142,26 +63,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         },
 
         // === Settings$NameValueCache ===
@@ -183,26 +85,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -211,26 +94,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -239,26 +103,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -267,26 +112,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -295,26 +121,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         },
 
         ScriptOp(
@@ -323,26 +130,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                const-string v1, "0"
-
-                if-eqz v0, :cond_kaorios
-
-                return-object v1
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         },
 
         // === Settings$System ===
@@ -352,26 +140,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -380,26 +149,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getInt(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -408,26 +158,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevAfterAnnotationIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -436,26 +167,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getIntForUser(Landroid/content/ContentResolver;Ljava/lang/String;II)I",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const/4 p0, 0x0
-
-                return p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertIntHookIfMissing(m)
         },
 
         ScriptOp(
@@ -464,26 +176,7 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getString(Landroid/content/ContentResolver;Ljava/lang/String;)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         },
 
         ScriptOp(
@@ -492,36 +185,118 @@ object HideDevOptionsScript : ActionScript {
             methodSignature = "getStringForUser(Landroid/content/ContentResolver;Ljava/lang/String;I)Ljava/lang/String;",
             checkBannedWords = false
         ) { m ->
-            val block = """
-                if-eqz p0, :cond_kaorios
-
-                invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
-
-                move-result-object v0
-
-                invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
-
-                move-result v0
-
-                if-eqz v0, :cond_kaorios
-
-                const-string p0, "0"
-
-                return-object p0
-
-                :cond_kaorios
-            """.trimIndent()
-            insertHideDevIfMissing(m, block)
+            insertStringHookIfMissing(m)
         }
     )
 
-    private fun insertHideDevIfMissing(m: SmaliEngine.MutableMethod, block: String) {
+    private fun insertIntHookIfMissing(m: SmaliEngine.MutableMethod) {
         if (m.body.any { "KaoriosHook;->shouldHideDevStatus" in it }) return
-        SmaliEngine.insertAfterRegisters(m, block)
+        val stockLbl = SmaliOps.uniqueLabel(":cond_kaorios", m.body.joinToString("\n"))
+        val block = """
+            if-eqz p0, $stockLbl
+
+            invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
+
+            move-result-object v0
+
+            invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
+
+            move-result v0
+
+            if-eqz v0, $stockLbl
+
+            const/4 p0, 0x0
+
+            return p0
+
+            $stockLbl
+        """.trimIndent()
+        SmaliEngine.insertAfterEndAnnotation(m, block)
     }
 
-    private fun insertHideDevAfterAnnotationIfMissing(m: SmaliEngine.MutableMethod, block: String) {
+    private fun insertStringHookIfMissing(m: SmaliEngine.MutableMethod) {
         if (m.body.any { "KaoriosHook;->shouldHideDevStatus" in it }) return
+        val bodyText = m.body.joinToString("\n")
+        val stockLbl = SmaliOps.uniqueLabel(":cond_kaorios", bodyText)
+        val nonA11yLbl = SmaliOps.uniqueLabel(":cond_kaorios_not_a11y", "$bodyText\n$stockLbl")
+        val block = """
+            if-eqz p0, $stockLbl
+
+            invoke-virtual {p0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
+
+            move-result-object v0
+
+            invoke-static {p0, v0, p1}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
+
+            move-result v0
+
+            if-eqz v0, $stockLbl
+
+            const-string v0, "enabled_accessibility_services"
+
+            invoke-virtual {v0, p1}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+            move-result v0
+
+            if-eqz v0, $nonA11yLbl
+
+            const-string p0, ""
+
+            return-object p0
+
+            $nonA11yLbl
+
+            const-string p0, "0"
+
+            return-object p0
+
+            $stockLbl
+        """.trimIndent()
+        SmaliEngine.insertAfterEndAnnotation(m, block)
+    }
+
+    private fun insertConfigStringHookIfMissing(m: SmaliEngine.MutableMethod) {
+        if (m.body.any { "KaoriosHook;->shouldHideDevStatus" in it }) return
+        val bodyText = m.body.joinToString("\n")
+        val stockLbl = SmaliOps.uniqueLabel(":cond_kaorios", bodyText)
+        val nonA11yLbl = SmaliOps.uniqueLabel(":cond_kaorios_not_a11y", "$bodyText\n$stockLbl")
+        val block = """
+            invoke-static {}, Landroid/provider/Settings${'$'}Config;->getContentResolver()Landroid/content/ContentResolver;
+
+            move-result-object v0
+
+            if-eqz v0, $stockLbl
+
+            invoke-virtual {v0}, Landroid/content/ContentResolver;->getPackageName()Ljava/lang/String;
+
+            move-result-object v1
+
+            invoke-static {v0, v1, p0}, Landroid/security/kaorios/KaoriosHook;->shouldHideDevStatus(Landroid/content/ContentResolver;Ljava/lang/String;Ljava/lang/String;)Z
+
+            move-result v1
+
+            if-eqz v1, $stockLbl
+
+            const-string v0, "enabled_accessibility_services"
+
+            invoke-virtual {v0, p0}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+
+            move-result v0
+
+            if-eqz v0, $nonA11yLbl
+
+            const-string p0, ""
+
+            return-object p0
+
+            $nonA11yLbl
+
+            const-string p0, "0"
+
+            return-object p0
+
+            $stockLbl
+        """.trimIndent()
         SmaliEngine.insertAfterEndAnnotation(m, block)
     }
 }

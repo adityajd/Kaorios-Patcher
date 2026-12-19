@@ -56,13 +56,14 @@ object DexRedivisionScript : ActionScript {
         for (root in roots) {
             progress("Analyzing ${root.name}…")
 
-            // 1) Find all classesN folders
-            val classesDirs = root.listFiles()
-                ?.filter { it.isDirectory && Regex("""^classes(\d*)$""").matches(it.name) }
-                ?.sortedBy {
-                    if (it.name == "classes") 0 else it.name.removePrefix("classes").toIntOrNull() ?: Int.MAX_VALUE
+            // 1) Find all classesN folders (fail closed if directory listing fails)
+            val entries = root.listFiles()
+                ?: error("DexRedivision: failed to list directory ${root.absolutePath}")
+            val classesDirs = entries
+                .filter { it.isDirectory && Regex("""^classes(\d*)$""").matches(it.name) }
+                .sortedBy {
+                    if (it.name == "classes") 1 else it.name.removePrefix("classes").toIntOrNull() ?: Int.MAX_VALUE
                 }
-                ?: emptyList()
 
             if (classesDirs.size <= 1) {
                 LogSink.d("DexRedivision", "${root.name}: only ${classesDirs.size} classes dir(s) — skipped")
@@ -72,41 +73,89 @@ object DexRedivisionScript : ActionScript {
             val totalFiles = classesDirs.sumOf { dir ->
                 dir.walkTopDown().count { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             }
+            if (totalFiles == 0) {
+                LogSink.w("DexRedivision", "${root.name}: no .smali files found — skipping without deleting classes dirs")
+                continue
+            }
             LogSink.i("DexRedivision", "${root.name}: ${classesDirs.size} dex dir(s), $totalFiles smali files")
 
-            // 2) Create temporary merge dir
-            val mergeDir = File(root, ".rediv_merge/classes").apply { deleteRecursively(); mkdirs() }
+            // 2) Stage merged smali and redivide inside a temp dir BEFORE touching originals.
+            val stageRoot = File(root, ".rediv_stage")
+            val backupRoot = File(root, ".rediv_backup")
+            FileIo.deleteRecursively(stageRoot)
+            FileIo.deleteRecursively(backupRoot)
+            val mergeDir = File(stageRoot, "merged").apply {
+                check(mkdirs()) { "DexRedivision: cannot create staging dir ${absolutePath}" }
+            }
 
-            // 3) Merge all smali into mergeDir
-            var merged = 0
-            for (classesDir in classesDirs) {
-                progress("Merging ${classesDir.name}…")
-                classesDir.walkTopDown()
-                    .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
-                    .forEach { file ->
-                        val rel = file.relativeTo(classesDir).path
-                        val dest = File(mergeDir, rel)
-                        dest.parentFile?.mkdirs()
-                        file.copyTo(dest, overwrite = true)
-                        merged++
+            val names: List<String>
+            try {
+                // 3) Merge preserving multidex order (classes.dex wins over classes2.dex, etc.).
+                var merged = 0
+                var skippedDuplicates = 0
+                for (classesDir in classesDirs) {
+                    progress("Merging ${classesDir.name}…")
+                    classesDir.walkTopDown()
+                        .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
+                        .forEach { file ->
+                            val rel = file.relativeTo(classesDir).path
+                            val dest = File(mergeDir, rel)
+                            if (dest.exists()) {
+                                skippedDuplicates++
+                                return@forEach
+                            }
+                            dest.parentFile?.mkdirs()
+                            file.copyTo(dest, overwrite = false)
+                            merged++
+                        }
+                }
+                check(merged > 0) { "DexRedivision: staged 0 smali files for ${root.name}" }
+                LogSink.d(
+                    "DexRedivision",
+                    "${root.name}: merged $merged smali files (skipped $skippedDuplicates lower-precedence duplicate(s))"
+                )
+
+                // 4) Redivide inside stageRoot while originals stay completely intact.
+                names = DexRedivision.redivide(stageRoot, "merged", limit) { stage, cur, total ->
+                    progress("[$stage] ${root.name} ($cur/$total)")
+                }
+                check(names.isNotEmpty() && names.all { File(stageRoot, it).isDirectory }) {
+                    "DexRedivision: staged redivision produced incomplete output for ${root.name}"
+                }
+
+                // 5) Move originals to backup, then install staged buckets with rollback on error.
+                check(backupRoot.mkdirs()) { "DexRedivision: cannot create backup dir ${backupRoot.absolutePath}" }
+                val backedUp = mutableListOf<Pair<File, File>>()
+                val installed = mutableListOf<File>()
+                try {
+                    for (classesDir in classesDirs) {
+                        val bak = File(backupRoot, classesDir.name)
+                        moveDirOrCopy(classesDir, bak)
+                        backedUp += classesDir to bak
                     }
+                    for (name in names) {
+                        val stagedDir = File(stageRoot, name)
+                        val targetDir = File(root, name)
+                        moveDirOrCopy(stagedDir, targetDir)
+                        installed += targetDir
+                    }
+                } catch (t: Throwable) {
+                    for (dir in installed.asReversed()) {
+                        FileIo.deleteRecursively(dir)
+                    }
+                    for ((orig, bak) in backedUp.asReversed()) {
+                        if (bak.exists() && !orig.exists()) {
+                            runCatching { moveDirOrCopy(bak, orig) }
+                        }
+                    }
+                    throw t
+                }
+            } finally {
+                FileIo.deleteRecursively(stageRoot)
+                FileIo.deleteRecursively(backupRoot)
             }
-            LogSink.d("DexRedivision", "${root.name}: merged $merged smali files")
 
-            // 4) Remove old classesN directories
-            for (classesDir in classesDirs) {
-                FileIo.deleteRecursively(classesDir)
-            }
-
-            // 5) Redivide merged smali
-            val names = DexRedivision.redivide(root, ".rediv_merge/classes", limit) { stage, cur, total ->
-                progress("[$stage] ${root.name} ($cur/$total)")
-            }
-
-            // 6) Clean up temp merge dir
-            FileIo.deleteRecursively(File(root, ".rediv_merge"))
-
-            // 7) Rewrite dex_edited.json cleanly with only the newly redivided dex folders
+            // 6) Rewrite dex_edited.json cleanly with only the newly redivided dex folders
             val oldMap = DexEditedStore.read(root)
             val version = oldMap.values.maxOfOrNull { it.version } ?: DexIo.DEFAULT_DEX_VERSION
             val updatedMap = linkedMapOf<String, DexEditedEntry>()
@@ -123,6 +172,14 @@ object DexRedivisionScript : ActionScript {
         LogSink.i("DexRedivision", "Completed: $totalRedivided dex across ${roots.size} root(s)")
     }
 
+    private fun moveDirOrCopy(src: File, dest: File) {
+        if (src.renameTo(dest)) return
+        check(src.copyRecursively(dest, overwrite = true)) {
+            "DexRedivision: failed to copy ${src.absolutePath} to ${dest.absolutePath}"
+        }
+        FileIo.deleteRecursively(src)
+    }
+
     /**
      * Đọc limit từ file config trong workDir.
      */
@@ -130,7 +187,7 @@ object DexRedivisionScript : ActionScript {
         val configFile = File(workDir, "redivision_config.json")
         if (!configFile.exists()) return null
         return runCatching {
-            configFile.readText().trim().toIntOrNull()
+            configFile.readText().trim().toIntOrNull()?.takeIf { it > 0 }
         }.getOrNull()
     }
 
@@ -138,6 +195,7 @@ object DexRedivisionScript : ActionScript {
      * Lưu limit vào config file để afterCommit có thể đọc.
      */
     fun saveRedivisionLimit(workDir: File, limit: Int) {
+        require(limit > 0) { "DexRedivision limit must be positive: $limit" }
         val configFile = File(workDir, "redivision_config.json")
         configFile.writeText(limit.toString())
         LogSink.d("DexRedivision", "Saved limit=$limit to config")

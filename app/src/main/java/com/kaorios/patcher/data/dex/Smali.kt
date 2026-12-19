@@ -1,8 +1,11 @@
 package com.kaorios.patcher.data.dex
 
-import com.kaorios.patcher.data.log.LogSink
 import com.android.tools.smali.smali.SmaliOptions
+import com.kaorios.patcher.data.log.LogSink
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.OutputStream
+import java.io.PrintStream
 import java.lang.reflect.Method
 
 /**
@@ -23,15 +26,53 @@ import java.lang.reflect.Method
 object Smali {
 
     private const val TAG = "Smali"
+    private const val MAX_CAPTURE_BYTES = 1 * 1024 * 1024
+    private val stdStreamLock = Any()
+
+    private class BoundedByteArrayOutputStream(private val maxBytes: Int) : OutputStream() {
+        private val buffer = ByteArrayOutputStream(minOf(4096, maxBytes))
+        @Volatile
+        var truncated: Boolean = false
+            private set
+
+        @Synchronized
+        override fun write(b: Int) {
+            if (buffer.size() < maxBytes) {
+                buffer.write(b)
+            } else {
+                truncated = true
+            }
+        }
+
+        @Synchronized
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len <= 0) return
+            val remaining = maxBytes - buffer.size()
+            if (remaining <= 0) {
+                truncated = true
+                return
+            }
+            if (len <= remaining) {
+                buffer.write(b, off, len)
+            } else {
+                buffer.write(b, off, remaining)
+                truncated = true
+            }
+        }
+
+        @Synchronized
+        fun toUtf8String(): String {
+            val text = buffer.toString(Charsets.UTF_8.name()).trim()
+            return if (truncated && text.isNotEmpty()) {
+                "$text\n…(capture truncated at $maxBytes bytes)"
+            } else {
+                text
+            }
+        }
+    }
 
     /**
      * Biên dịch toàn bộ file `.smali` trong [smaliRoot] thành 1 ByteArray dex.
-     *
-     * Internals:
-     *  1. List tất cả .smali qua walkTopDown.
-     *  2. Tạo file dex tạm (cache dir nếu truyền ctx — ở đây dùng `smaliRoot.parentFile/tmp.dex`).
-     *  3. Gọi `Smali.assemble(options, paths)` (reflection để tương thích nhiều subversion 3.0.x).
-     *  4. Đọc lại file dex tạm, trả ByteArray, xóa file tạm.
      */
     fun assemble(smaliRoot: File, dexVersion: Int): ByteArray {
         val t0 = System.currentTimeMillis()
@@ -40,6 +81,7 @@ object Smali {
         require(smaliRoot.isDirectory) { "smaliRoot is not a directory: $smaliRoot" }
 
         val files = smaliRoot.walkTopDown()
+            .onFail { file, ex -> throw ex }
             .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
             .toList()
         LogSink.i(TAG, "  found ${files.size} .smali files")
@@ -52,59 +94,67 @@ object Smali {
 
         val apiLvl = apiLevelForDexVersion(dexVersion)
         val tmpOut = File.createTempFile("kaorios_build_", ".dex", smaliRoot.parentFile ?: smaliRoot)
-        LogSink.i(TAG, "  temp output: ${tmpOut.absolutePath} (apiLevel=$apiLvl, threads=${Runtime.getRuntime().availableProcessors()})")
+        try {
+            LogSink.i(TAG, "  temp output: ${tmpOut.absolutePath} (apiLevel=$apiLvl, threads=${Runtime.getRuntime().availableProcessors()})")
 
-        val options = SmaliOptions().apply {
-            apiLevel = apiLvl
-            outputDexFile = tmpOut.absolutePath
-            jobs = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-            verboseErrors = true
-            // Các flag khác giữ default (allowOdexInstructions=false, forceApi=false, v.v.)
-        }
-        dumpSmaliOptions(options)
+            val options = SmaliOptions().apply {
+                apiLevel = apiLvl
+                outputDexFile = tmpOut.absolutePath
+                jobs = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+                verboseErrors = true
+            }
+            dumpSmaliOptions(options)
 
-        val paths: List<String> = files.map { it.absolutePath }
+            val paths: List<String> = files.map { it.absolutePath }
 
-        // Hook System.err / System.out để capture log của smali (verboseErrors bỏ dòng tới stderr).
-        val origErr = System.err
-        val origOut = System.out
-        val capBuf = java.io.ByteArrayOutputStream()
-        val capStream = java.io.PrintStream(capBuf, true, "UTF-8")
-        System.setErr(capStream)
-        System.setOut(capStream)
+            val (ok, capText) = synchronized(stdStreamLock) {
+                val origErr = System.err
+                val origOut = System.out
+                val capBuf = BoundedByteArrayOutputStream(MAX_CAPTURE_BYTES)
+                val capStream = PrintStream(capBuf, true, Charsets.UTF_8.name())
+                var threw: Throwable? = null
+                val assembled = try {
+                    System.setErr(capStream)
+                    System.setOut(capStream)
+                    invokeAssemble(options, paths)
+                } catch (t: Throwable) {
+                    threw = t
+                    false
+                } finally {
+                    System.setErr(origErr)
+                    System.setOut(origOut)
+                    runCatching { capStream.flush() }
+                    runCatching { capStream.close() }
+                }
+                val captured = capBuf.toUtf8String()
+                if (threw != null) {
+                    if (captured.isNotEmpty()) LogSink.e(TAG, "  smali stderr/stdout:\n$captured")
+                    LogSink.e(TAG, "assemble throw: ${threw.message}", threw)
+                    throw threw
+                }
+                assembled to captured
+            }
 
-        val ok = try {
-            invokeAssemble(options, paths)
-        } catch (t: Throwable) {
-            tmpOut.delete()
-            System.setErr(origErr); System.setOut(origOut)
-            val capText = capBuf.toString("UTF-8").trim()
-            if (capText.isNotEmpty()) LogSink.e(TAG, "  smali stderr/stdout:\n$capText")
-            LogSink.e(TAG, "assemble throw: ${t.message}", t)
-            throw t
+            if (capText.isNotEmpty()) {
+                // Giới hạn 4KB để tránh spam log.
+                val limited = if (capText.length > 4000) capText.take(4000) + "\n…(truncated)" else capText
+                LogSink.w(TAG, "  smali stderr/stdout output:\n$limited")
+            }
+            LogSink.i(TAG, "  Smali.assemble returned = $ok")
+
+            if (!ok) {
+                val size = tmpOut.length()
+                error("Smali.assemble() returned false — smali error (check logcat/log lines with tag 'smali'). tmpSize=${size}B")
+            }
+
+            val bytes = tmpOut.readBytes()
+            val dt = System.currentTimeMillis() - t0
+            LogSink.i(TAG, "assemble OK — output ${bytes.size} bytes in ${dt}ms")
+            if (bytes.isEmpty()) error("Smali assemble produced a 0-byte dex.")
+            return bytes
         } finally {
-            System.setErr(origErr); System.setOut(origOut)
-        }
-        val capText = capBuf.toString("UTF-8").trim()
-        if (capText.isNotEmpty()) {
-            // Giới hạn 4KB để tránh spam log.
-            val limited = if (capText.length > 4000) capText.take(4000) + "\n…(truncated)" else capText
-            LogSink.w(TAG, "  smali stderr/stdout output:\n$limited")
-        }
-        LogSink.i(TAG, "  Smali.assemble returned = $ok")
-
-        if (!ok) {
-            val size = tmpOut.length()
             tmpOut.delete()
-            error("Smali.assemble() returned false — smali error (check logcat/log lines with tag 'smali'). tmpSize=${size}B")
         }
-
-        val bytes = tmpOut.readBytes()
-        tmpOut.delete()
-        val dt = System.currentTimeMillis() - t0
-        LogSink.i(TAG, "assemble OK — output ${bytes.size} bytes in ${dt}ms")
-        if (bytes.isEmpty()) error("Smali assemble produced a 0-byte dex.")
-        return bytes
     }
 
     /**
@@ -156,6 +206,7 @@ object Smali {
                 }
             } catch (t: Throwable) {
                 val root = rootCause(t)
+                if (root is Error) throw root
                 LogSink.e(TAG, "  invoke ${methodSig(m)} THREW: ${root.javaClass.simpleName}: ${root.message}", root)
                 lastError = root
             }

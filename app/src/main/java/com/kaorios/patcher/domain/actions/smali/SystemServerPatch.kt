@@ -13,10 +13,16 @@ object SystemServerPatch {
     private const val HOOK_CALL = "invoke-static {}, Landroid/security/kaorios/KaoriosHook;->initSystemServer()V"
     private const val ANCHOR_CALL = "invoke-static {}, Landroid/os/Looper;->loop()V"
 
-    private val CLASS_RE = Regex("(?m)^\\.class\\s+.*Lcom/android/server/SystemServer;\\s*$")
-    private val METHOD_RUN_RE = Regex("(?m)^\\.method\\s+(?:public\\s+|private\\s+|protected\\s+)?(?:final\\s+)?run\\(\\)V\\s*$")
-    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t]*(?:\\r?\\n|$)")
+    private val CLASS_RE = Regex("(?m)^\\.class\\s+[^\\r\\n]*Lcom/android/server/SystemServer;[ \\t\\r]*$")
+    private val METHOD_RUN_RE = Regex("(?m)^\\.method\\s+(?:public\\s+|private\\s+|protected\\s+)?(?:final\\s+)?run\\(\\)V[ \\t\\r]*$")
+    private val METHOD_END_RE = Regex("(?m)^[ \\t]*\\.end method[ \\t\\r]*(?:\\r?\\n|$)")
     private val HOOK_RE = Regex(Regex.escape(HOOK_TARGET))
+    private val HOOK_LINE_RE = Regex(
+        "(?m)^[ \\t]*" + Regex.escape(HOOK_CALL) + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
+    )
+    private val ANCHOR_LINE_RE = Regex(
+        "(?m)^(?<indent>[ \\t]*)" + Regex.escape(ANCHOR_CALL) + "[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$"
+    )
 
     private fun methodSpan(text: String): Pair<Int, Int> {
         require(CLASS_RE.containsMatchIn(text)) { "expected .class Lcom/android/server/SystemServer;" }
@@ -33,24 +39,35 @@ object SystemServerPatch {
     fun verify(text: String) {
         val (start, end) = methodSpan(text)
         val body = text.substring(start, end)
+        val strippedText = text.lineSequence().joinToString("\n") { SmaliOps.stripData(it) }
 
-        val total = HOOK_RE.findAll(text).count()
+        val total = HOOK_RE.findAll(strippedText).count()
         require(total == 1) { "expected exactly one initSystemServer hook in class; found $total" }
-        require(HOOK_CALL in body) {
+        val hookMatches = HOOK_LINE_RE.findAll(body).toList()
+        require(hookMatches.size == 1) {
             "expected exact invoke-static {}, Landroid/security/kaorios/KaoriosHook;->initSystemServer()V in run()V"
         }
-        require(ANCHOR_CALL in body) { "expected Looper.loop() in SystemServer.run()V" }
+        val anchorMatches = ANCHOR_LINE_RE.findAll(body).toList()
+        require(anchorMatches.size == 1) {
+            "expected exactly one Looper.loop() in SystemServer.run()V; found ${anchorMatches.size}"
+        }
 
-        // Hook phải đứng trước Looper.loop() và không vượt qua .end method.
-        val hookIndex = body.indexOf(HOOK_CALL)
-        val anchorIndex = body.indexOf(ANCHOR_CALL)
-        require(hookIndex < anchorIndex) { "hook must precede Looper.loop() in SystemServer.run()V" }
-        require(".end method" !in body.substring(hookIndex, anchorIndex)) {
-            "hook must precede Looper.loop() in SystemServer.run()V"
+        // Hook phải đứng ngay trước Looper.loop() (chỉ cho phép dòng trống/comment/.line xen giữa).
+        val hookEnd = hookMatches[0].range.last + 1
+        val anchorStart = anchorMatches[0].range.first
+        require(hookEnd <= anchorStart) { "hook must precede Looper.loop() in SystemServer.run()V" }
+        val between = body.substring(hookEnd, anchorStart)
+        val gapClean = between.split(Regex("\\r?\\n")).all { line ->
+            val t = line.trim()
+            t.isEmpty() || t.startsWith("#") || t.startsWith(".line ")
+        }
+        require(gapClean) {
+            "initSystemServer() must directly dominate Looper.loop() without intervening code or labels"
         }
     }
 
     fun patch(text: String): Pair<String, Boolean> {
+        val nl = if ("\r\n" in text) "\r\n" else "\n"
         val (start, end) = methodSpan(text)
         val body = text.substring(start, end)
 
@@ -59,9 +76,7 @@ object SystemServerPatch {
             return text to false
         }
 
-        val anchorMatches = Regex(
-            "(?m)^(?<indent>[ \\t]*)" + Regex.escape(ANCHOR_CALL) + "[ \\t]*(?:\\r?\\n|$)"
-        ).findAll(body).toList()
+        val anchorMatches = ANCHOR_LINE_RE.findAll(body).toList()
         require(anchorMatches.isNotEmpty()) {
             "anchor 'invoke-static {}, Landroid/os/Looper;->loop()V' not found in SystemServer.run()V"
         }
@@ -71,7 +86,7 @@ object SystemServerPatch {
 
         val match = anchorMatches[0]
         val indent = match.groups["indent"]!!.value
-        val injection = "$indent$HOOK_CALL\n\n"
+        val injection = "$indent$HOOK_CALL$nl$nl"
         val newBody = body.substring(0, match.range.first) + injection + body.substring(match.range.first)
         val newText = text.substring(0, start) + newBody + text.substring(end)
 

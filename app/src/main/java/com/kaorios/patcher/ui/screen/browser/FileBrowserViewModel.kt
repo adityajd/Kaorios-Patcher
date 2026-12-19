@@ -308,14 +308,17 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         val q = raw.trim()
         val withSemi = q.endsWith(';')
         val body = if (withSemi) q.substring(0, q.length - 1) else q
-        val stripped = body.removePrefix("L")
-        val hasSlash = stripped.contains('/')
+        val slashIdx = body.indexOf('/')
+        val isDalvikPrefix = body.startsWith('L') && slashIdx > 1 &&
+            (withSemi || body[1].isLowerCase())
+        val normalized = if (isDalvikPrefix) body.substring(1) else body
+        val hasSlash = normalized.contains('/')
 
         return when {
-            withSemi && hasSlash -> QueryMode.ExactPath("$stripped.smali")
-            withSemi && !hasSlash -> QueryMode.ExactName("$stripped.smali")
-            !withSemi && hasSlash -> QueryMode.PathContains(stripped)
-            else -> QueryMode.NameContains(stripped)
+            withSemi && hasSlash -> QueryMode.ExactPath("$normalized.smali")
+            withSemi && !hasSlash -> QueryMode.ExactName("$normalized.smali")
+            !withSemi && hasSlash -> QueryMode.PathContains(normalized)
+            else -> QueryMode.NameContains(normalized)
         }
     }
 
@@ -324,6 +327,7 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
 
         // Fast path: ExactPath → compute direct file path trong từng classesN, không cần walk.
         if (mode is QueryMode.ExactPath) {
+            if (mode.rel.contains("..") || mode.rel.startsWith('/') || '\\' in mode.rel) return
             for (cd in classesDirs(root.rootDecompDir)) {
                 if (out.size >= limit) return
                 val candidate = File(cd, mode.rel)
@@ -399,13 +403,15 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
     private fun selectedNodes(): List<Node> {
         val s = _state.value
         val selected = s.selectedKeys
-        // Tìm node từ visibleNodes. Fallback: đi qua roots + childrenCache.
+        // Tìm node từ roots + childrenCache + visibleNodes + searchResults.
         val byKey = mutableMapOf<String, Node>()
         fun collect(n: Node) {
             byKey[n.expandKey()] = n
             if (n.isDir) s.childrenCache[n.expandKey()]?.forEach(::collect)
         }
         s.roots.forEach(::collect)
+        s.visibleNodes.forEach { byKey[it.expandKey()] = it }
+        s.searchResults.forEach { byKey[it.expandKey()] = it }
         return selected.mapNotNull { byKey[it] }
     }
 

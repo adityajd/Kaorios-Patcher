@@ -24,6 +24,10 @@ object KeyStore2Patch {
         "getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;"
     private const val DEL_SIG = "deleteKey(Landroid/system/keystore2/KeyDescriptor;)V"
 
+    private val LAMBDA_RE = Regex(
+        "(?ms)^(\\.method[^\\r\\n]*lambda\\\$getSecurityLevel[^\\r\\n]*\\)Landroid/security/KeyStoreSecurityLevel;[ \\t\\r]*\\r?\\n.*?^[ \\t]*\\.end method[ \\t\\r]*)"
+    )
+
     fun patch(content: String, update: Boolean = false): Pair<String, Boolean> {
         var text = content
         var changed = false
@@ -71,34 +75,39 @@ object KeyStore2Patch {
             }
         }
 
-        if ("setSecurityLevelInt(I)V" !in text) {
-            val lam = Regex(
-                "(?ms)^(\\.method[^\\n]*lambda\\\$getSecurityLevel[^\\n]*\\)Landroid/security/KeyStoreSecurityLevel;.*?\\.end method)"
-            ).find(text)
-            if (lam != null) {
-                val lbody = lam.groupValues[1].removeSuffix(".end method")
-                val headerLine = lbody.lineSequence().first()
-                val (ptypes, secSlot) = SmaliOps.parseMethodParamTypes(headerLine)
-                if (secSlot != null &&
-                    "invoke-direct" in lbody &&
-                    "KeyStoreSecurityLevel;-><init>" in lbody &&
-                    "setSecurityLevelInt" !in lbody
-                ) {
-                    val norm = SmaliOps.normalizeWithPreserved(lbody, ptypes, 2, listOf(secSlot))
-                    val secReg = norm.saved.getValue(secSlot)
-                    val lscratch = norm.scratch
-                    val nullLbl = SmaliOps.uniqueLabel(":cond_kaorios_ksl_null", norm.body)
-                    val (patchedL, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, lineNl ->
-                        "${indent}move-object/16 v$lscratch, $reg$lineNl" +
-                            "${indent}if-eqz v$lscratch, $nullLbl$lineNl" +
-                            "${indent}move/16 v${lscratch + 1}, v$secReg$lineNl" +
-                            "${indent}invoke-virtual/range {v$lscratch .. v${lscratch + 1}}, $KSL_CLASS_DESC->setSecurityLevelInt(I)V$lineNl" +
-                            "${indent}$nullLbl$lineNl"
+        val lam = LAMBDA_RE.find(text)
+        if (lam != null) {
+            val lbody = lam.groupValues[1].replace(Regex("[ \\t]*\\.end method[ \\t\\r]*$"), "")
+            val headerLine = lbody.lineSequence().first()
+            val (ptypes, secSlot) = SmaliOps.parseMethodParamTypes(headerLine)
+            if (secSlot != null &&
+                "invoke-direct" in lbody &&
+                "KeyStoreSecurityLevel;-><init>" in lbody &&
+                "setSecurityLevelInt(I)V" !in lbody
+            ) {
+                val norm = SmaliOps.normalizeWithPreserved(lbody, ptypes, 2, listOf(secSlot))
+                val secReg = norm.saved.getValue(secSlot)
+                val lscratch = norm.scratch
+                var labelIdx = 0
+                var usedText = norm.body
+                val (patchedL, _) = SmaliOps.injectBeforeObjectReturns(norm.body) { reg, indent, lineNl ->
+                    val baseLbl = if (labelIdx == 0) {
+                        ":cond_kaorios_ksl_null"
+                    } else {
+                        ":cond_kaorios_ksl_null_$labelIdx"
                     }
-                    text = text.substring(0, lam.range.first) + patchedL + ".end method" +
-                        text.substring(lam.range.last + 1)
-                    changed = true
+                    labelIdx++
+                    val nullLbl = SmaliOps.uniqueLabel(baseLbl, usedText)
+                    usedText += "$lineNl    $nullLbl"
+                    "${indent}move-object/16 v$lscratch, $reg$lineNl" +
+                        "${indent}if-eqz v$lscratch, $nullLbl$lineNl" +
+                        "${indent}move/16 v${lscratch + 1}, v$secReg$lineNl" +
+                        "${indent}invoke-virtual/range {v$lscratch .. v${lscratch + 1}}, $KSL_CLASS_DESC->setSecurityLevelInt(I)V$lineNl" +
+                        "${indent}$nullLbl$lineNl"
                 }
+                text = text.substring(0, lam.range.first) + patchedL + ".end method" +
+                    text.substring(lam.range.last + 1)
+                changed = true
             }
         }
 
@@ -122,12 +131,22 @@ object KeyStore2Patch {
                 "KeyStore2: deleteKey missing deleteKeyIfVirtual hook"
             }
         }
-        val lam = Regex(
-            "(?ms)^(\\.method[^\\n]*lambda\\\$getSecurityLevel[^\\n]*\\)Landroid/security/KeyStoreSecurityLevel;.*?\\.end method)"
-        ).find(content)
+        val lam = LAMBDA_RE.find(content)
         if (lam != null && "KeyStoreSecurityLevel;-><init>" in lam.groupValues[1]) {
-            require("setSecurityLevelInt(I)V" in lam.groupValues[1]) {
-                "KeyStore2: lambda\$getSecurityLevel missing setSecurityLevelInt(I)V call"
+            val ltext = lam.groupValues[1]
+            val headerLine = ltext.lineSequence().first()
+            val (_, secSlot) = SmaliOps.parseMethodParamTypes(headerLine)
+            if (secSlot != null) {
+                val lRetCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(ltext).count()
+                val setSecCnt = ltext.split("setSecurityLevelInt(I)V").size - 1
+                require(lRetCnt >= 1 && setSecCnt == lRetCnt) {
+                    "KeyStore2: lambda\$getSecurityLevel missing setSecurityLevelInt(I)V call on all returns ($setSecCnt/$lRetCnt)"
+                }
+                val labels = Regex("(?m)^[ \\t]*(:[A-Za-z0-9_$]+)[ \\t\\r]*$")
+                    .findAll(ltext).map { it.groupValues[1] }.toList()
+                require(labels.size == labels.toSet().size) {
+                    "KeyStore2: lambda\$getSecurityLevel contains duplicate labels"
+                }
             }
         }
     }

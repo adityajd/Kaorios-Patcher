@@ -21,19 +21,19 @@ object InstallerSourcePatch {
     private const val INIT = "Landroid/content/pm/InstallSourceInfo;-><init>"
 
     private val METHOD = Regex(
-        "(?m)^\\.method ([^\\n]+)\\n(.*?)^\\.end method",
+        "(?m)^\\.method ([^\\r\\n]+)\\r?\\n(.*?)^\\.end method[ \\t\\r]*$",
         RegexOption.DOT_MATCHES_ALL
     )
-    private val CLASS_RE = Regex("(?m)^\\s*\\.class [^\\n]*Lcom/android/server/pm/ComputerEngine;\\s*$")
-    private val REGISTER_DIRECTIVE = Regex("(?m)^[ \\t]*\\.(locals|registers)[ \\t]+(\\d+)[ \\t]*$")
-    private val LOCALS = Regex("(?m)^[ \\t]*\\.locals[ \\t]+(\\d+)[ \\t]*$")
+    private val CLASS_RE = Regex("(?m)^[ \\t]*\\.class [^\\r\\n]*Lcom/android/server/pm/ComputerEngine;[ \\t\\r]*$")
+    private val REGISTER_DIRECTIVE = Regex("(?m)^[ \\t]*\\.(locals|registers)[ \\t]+(\\d+)[ \\t\\r]*$")
+    private val LOCALS = Regex("(?m)^[ \\t]*\\.locals[ \\t]+(\\d+)[ \\t\\r]*$")
     private val REGISTER_TOKEN = Regex("\\b[vp]\\d+\\b")
     private val WHITESPACE = Regex("\\s+")
     private val GET_INSTALL_SOURCE = "Lcom/android/server/pm/ComputerEngine;->getInstallSource("
     private val INSTALLER_FIELD = Regex(
         "Lcom/android/server/pm/InstallSource;->(?:mInstallerPackageName|installerPackageName):Ljava/lang/String;"
     )
-    private val CONST_ZERO = Regex(",\\s*0x0$")
+    private val CONST_ZERO = Regex(",\\s*0x0[ \\t\\r]*$")
     private val STRING_LITERAL = Regex("\"(?:\\\\.|[^\"\\\\])*\"")
 
     private val UNKNOWN = setOf("unknown")
@@ -168,22 +168,41 @@ object InstallerSourcePatch {
         require(base >= 0 && total + 4 <= 255) { "UNSUPPORTED_LAYOUT: register limits" }
 
         // `splitlines()` của Python bỏ newline cuối; giữ đúng một newline khi ghép lại.
-        val lines = method.body.trimEnd('\n').split("\n").toMutableList()
+        val lines = method.body.trimEnd('\r', '\n').split(Regex("\\r?\\n")).toMutableList()
+        var annotationDepth = 0
         for (index in lines.indices) {
             val line = lines[index]
-            if (line.trim().startsWith(".param")) continue
+            val trimmed = line.trim()
+            when {
+                annotationDepth > 0 -> {
+                    when {
+                        trimmed.startsWith(".annotation ") || trimmed == ".annotation" ||
+                            trimmed.startsWith(".subannotation ") || trimmed == ".subannotation" ->
+                            annotationDepth++
+                        trimmed.startsWith(".end annotation") || trimmed.startsWith(".end subannotation") ->
+                            annotationDepth--
+                    }
+                    continue
+                }
+                trimmed.startsWith(".annotation ") || trimmed == ".annotation" ||
+                    trimmed.startsWith(".subannotation ") || trimmed == ".subannotation" -> {
+                    annotationDepth++
+                    continue
+                }
+                trimmed.startsWith(".param ") || trimmed == ".param" || trimmed.startsWith(".end param") ->
+                    continue
+            }
 
-            val commentAt = line.indexOf('#')
-            val instruction = if (commentAt < 0) line else line.substring(0, commentAt)
-            val suffix = if (commentAt < 0) "" else line.substring(commentAt)
-
+            val (instruction, suffix) = SmaliOps.splitCodeAndComment(line)
             val rewritten = SmaliOps.replaceInCode(instruction) { code ->
-                Regex("\\bp(\\d+)\\b").replace(code) { m ->
-                    "v${base + m.groupValues[1].toInt()}"
+                Regex("(?<![\\w/\$;>:])p(\\d+)(?![\\w/\$;])").replace(code) { m ->
+                    val paramIndex = m.groupValues[1].toInt()
+                    if (paramIndex < width) "v${base + paramIndex}" else m.value
                 }
             }
             lines[index] = rewritten + suffix
         }
+        require(annotationDepth == 0) { "UNSUPPORTED_LAYOUT: unterminated .annotation block" }
         return Normalized(lines.joinToString("\n") + "\n", base, width, total)
     }
 
@@ -191,11 +210,31 @@ object InstallerSourcePatch {
     // Provenance analysis
     // ==================================================================
 
-    private fun executable(body: String): List<Pair<Int, String>> =
-        body.split("\n").mapIndexedNotNull { index, line ->
-            val stripped = line.substringBefore('#').trim()
-            if (stripped.isEmpty() || stripped.startsWith(".")) null else index to stripped
+    private fun executable(body: String): List<Pair<Int, String>> {
+        var annotationDepth = 0
+        return body.split(Regex("\\r?\\n")).mapIndexedNotNull { index, line ->
+            val stripped = SmaliOps.splitCodeAndComment(line).first.trim()
+            when {
+                annotationDepth > 0 -> {
+                    when {
+                        stripped.startsWith(".annotation ") || stripped == ".annotation" ||
+                            stripped.startsWith(".subannotation ") || stripped == ".subannotation" ->
+                            annotationDepth++
+                        stripped.startsWith(".end annotation") || stripped.startsWith(".end subannotation") ->
+                            annotationDepth--
+                    }
+                    null
+                }
+                stripped.startsWith(".annotation ") || stripped == ".annotation" ||
+                    stripped.startsWith(".subannotation ") || stripped == ".subannotation" -> {
+                    annotationDepth++
+                    null
+                }
+                stripped.isEmpty() || stripped.startsWith(".") -> null
+                else -> index to stripped
+            }
         }
+    }
 
     private fun registers(invocation: String): List<String> {
         val open = invocation.indexOf('{')
@@ -246,7 +285,19 @@ object InstallerSourcePatch {
             val n = queue.removeLast()
             val env = states.getValue(n).toMutableMap()
             val (lineNo, instruction) = code[n]
-            val regs = REGISTER_TOKEN.findAll(instruction.split(", L")[0]).map { it.value }.toList()
+            val codeOnly = SmaliOps.stripData(instruction)
+            val regs = REGISTER_TOKEN.findAll(codeOnly.split(", L")[0]).map { it.value }.toList()
+            val opcode = codeOnly.substringBefore(' ').substringBefore('\t')
+            val writesWide = opcode.contains("wide") || opcode.endsWith("-long") ||
+                opcode.endsWith("-double") || opcode.contains("-long/") || opcode.contains("-double/") ||
+                opcode.endsWith("-to-long") || opcode.endsWith("-to-double")
+
+            fun invalidateWideHi(register: String) {
+                if (writesWide && register.startsWith("v")) {
+                    val regNum = register.drop(1).toIntOrNull() ?: return
+                    env["v${regNum + 1}"] = UNKNOWN
+                }
+            }
 
             fun value(register: String): Set<String> = env[register] ?: UNKNOWN
 
@@ -291,6 +342,9 @@ object InstallerSourcePatch {
                             require("installer" in installer && installer.all { it == "installer" || it == "null" }) {
                                 "UNSUPPORTED_LAYOUT: installing argument is not stock installer"
                             }
+                            require(args.withIndex().none { (idx, reg) -> idx != 4 && reg == args[4] }) {
+                                "UNSUPPORTED_LAYOUT: installer register aliases another constructor argument"
+                            }
                             sites[lineNo] = args[4]
 
                             val receiver = value(args[0])
@@ -306,12 +360,14 @@ object InstallerSourcePatch {
 
                 instruction.startsWith("move-result") -> {
                     require(regs.isNotEmpty()) { "UNSUPPORTED_LAYOUT: move-result without register" }
-                    env[regs[0]] = env.remove("\$result") ?: UNKNOWN
+                    env[regs[0]] = if (writesWide) UNKNOWN else (env.remove("\$result") ?: UNKNOWN)
+                    invalidateWideHi(regs[0])
                 }
 
                 instruction.startsWith("move") -> {
                     require(regs.size >= 2) { "UNSUPPORTED_LAYOUT: move without source" }
-                    env[regs[0]] = value(regs[1])
+                    env[regs[0]] = if (writesWide) UNKNOWN else value(regs[1])
+                    invalidateWideHi(regs[0])
                 }
 
                 instruction.startsWith("iget-object") && INSTALLER_FIELD.containsMatchIn(instruction) -> {
@@ -328,7 +384,8 @@ object InstallerSourcePatch {
 
                 instruction.startsWith("const") -> {
                     require(regs.isNotEmpty()) { "UNSUPPORTED_LAYOUT: const without register" }
-                    env[regs[0]] = if (CONST_ZERO.containsMatchIn(instruction)) setOf("null") else UNKNOWN
+                    env[regs[0]] = if (!writesWide && CONST_ZERO.containsMatchIn(instruction)) setOf("null") else UNKNOWN
+                    invalidateWideHi(regs[0])
                 }
 
                 instruction.startsWith("return-object") -> {
@@ -348,6 +405,7 @@ object InstallerSourcePatch {
                     listOf("return", "throw", "iput", "sput", "aput", "monitor-", ":", "goto", "check-cast")
                         .none { instruction.startsWith(it) } -> {
                     env[regs[0]] = UNKNOWN
+                    invalidateWideHi(regs[0])
                 }
             }
 
@@ -449,9 +507,9 @@ object InstallerSourcePatch {
 
     private fun canonical(text: String): String {
         val lines = mutableListOf<String>()
-        for (line in text.split("\n")) {
-            val value = line.substringBefore('#').trim()
-            if (value.isEmpty() || Regex("^\\.(?:line|local|end local|restart local|param|prologue|epilogue)\\b")
+        for (line in text.split(Regex("\\r?\\n"))) {
+            val value = SmaliOps.splitCodeAndComment(line).first.trim()
+            if (value.isEmpty() || Regex("^\\.(?:line|local|end local|restart local|param|end param|prologue|epilogue)\\b")
                     .containsMatchIn(value)
             ) {
                 continue

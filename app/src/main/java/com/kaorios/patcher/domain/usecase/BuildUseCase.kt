@@ -2,6 +2,7 @@ package com.kaorios.patcher.domain.usecase
 
 import android.content.Context
 import android.net.Uri
+import com.kaorios.patcher.R
 import com.kaorios.patcher.data.dex.Smali
 import com.kaorios.patcher.data.jar.JarArchiver
 import com.kaorios.patcher.data.jar.JarDiagnostics
@@ -10,19 +11,22 @@ import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.actions.ActionState
-import com.kaorios.patcher.R
 import com.kaorios.patcher.domain.actions.DexDownloader
 import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
-import com.kaorios.patcher.domain.actions.Toolbox206Config
+import com.kaorios.patcher.domain.model.DexEditedEntry
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.util.FileIo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
@@ -41,6 +45,7 @@ class BuildUseCase(private val ctx: Context) {
         private const val PRIV_APP_APK_ENTRY = "system/priv-app/KaoriosToolbox/KaoriosToolbox.apk"
         private const val PRIV_APP_LIB_PREFIX = "system/priv-app/KaoriosToolbox/lib"
         private const val PERMISSIONS_XML_ENTRY = "system/etc/permissions/com.kousei.kaorios.xml"
+        private const val MAX_PRIV_APP_SO_BYTES = 200L * 1024L * 1024L
         private val APK_LIB_SO_REGEX = Regex("""^lib/([^/]+)/([^/]+\.so)$""")
 
         internal fun mapApkAbiToPrivAppDir(apkAbi: String): String? = when (apkAbi.lowercase(Locale.US)) {
@@ -49,6 +54,42 @@ class BuildUseCase(private val ctx: Context) {
             "x86" -> "x86"
             "x86_64" -> "x86_64"
             else -> null
+        }
+
+        private fun abiPriority(apkAbi: String): Int = when (apkAbi.lowercase(Locale.US)) {
+            "armeabi-v7a" -> 2
+            "armeabi" -> 1
+            else -> 1
+        }
+
+        internal fun isSafeSoName(soName: String): Boolean =
+            soName.isNotEmpty() &&
+                soName.endsWith(".so") &&
+                !soName.contains('\\') &&
+                !soName.contains('/') &&
+                !soName.contains("..") &&
+                !soName.contains('\u0000')
+
+        internal fun isLfTemplateFile(name: String): Boolean {
+            val lower = name.lowercase(Locale.US)
+            return lower.endsWith(".sh") ||
+                lower.endsWith(".prop") ||
+                lower.endsWith(".rule") ||
+                lower.endsWith(".xml") ||
+                lower == "update-binary" ||
+                lower.endsWith("/update-binary") ||
+                lower == "updater-script" ||
+                lower.endsWith("/updater-script")
+        }
+
+        internal fun normalizeLfIfTextTemplate(name: String, bytes: ByteArray): ByteArray {
+            if (!isLfTemplateFile(name)) return bytes
+            val hasCr = bytes.any { it == '\r'.code.toByte() }
+            if (!hasCr) return bytes
+            return String(bytes, Charsets.UTF_8)
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+                .toByteArray(Charsets.UTF_8)
         }
 
         private val MODULE_TEMPLATE_FILES = listOf(
@@ -63,6 +104,13 @@ class BuildUseCase(private val ctx: Context) {
             PERMISSIONS_XML_ENTRY
         )
 
+        private data class SelectedLibEntry(
+            val entry: ZipEntry,
+            val mappedAbi: String,
+            val soName: String,
+            val priority: Int
+        )
+
         fun writeModuleZip(
             outZip: File,
             newJars: List<File>,
@@ -72,63 +120,91 @@ class BuildUseCase(private val ctx: Context) {
             toolboxApk: File? = null
         ) {
             val now = System.currentTimeMillis()
-            java.io.BufferedOutputStream(FileOutputStream(outZip)).use { bout ->
-                val counting = ZipStored.CountingOutputStream(bout)
-                ZipOutputStream(counting).use { zout ->
-                    for (name in MODULE_TEMPLATE_FILES) {
-                        val bytes = readTemplateAsset(name)
-                        if (name == PERMISSIONS_XML_ENTRY) {
-                            require(bytes.isNotEmpty()) {
-                                "Mandatory permissions XML asset is empty: $PERMISSIONS_XML_ENTRY"
-                            }
-                        }
-                        ZipStored.putStoredBytes(zout, name, bytes, now, offsetOut = counting)
-                    }
-                    for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
-                        ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now, offsetOut = counting)
-                    }
-                    ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now, offsetOut = counting)
-                    for (jar in newJars) {
-                        ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar, offsetOut = counting)
-                    }
-                    if (toolboxApk != null) {
-                        require(toolboxApk.isFile && toolboxApk.length() > 0L) {
-                            "Toolbox APK file missing or empty: ${toolboxApk.absolutePath}"
-                        }
-                        ZipFile(toolboxApk).use { zf ->
-                            require(zf.getEntry("AndroidManifest.xml") != null) {
-                                "Toolbox APK is missing AndroidManifest.xml: ${toolboxApk.name}"
-                            }
-                            ZipStored.putStoredFile(zout, PRIV_APP_APK_ENTRY, toolboxApk, offsetOut = counting)
-                            val libEntries = zf.entries().asSequence()
-                                .filter { !it.isDirectory }
-                                .mapNotNull { entry ->
-                                    val m = APK_LIB_SO_REGEX.matchEntire(entry.name) ?: return@mapNotNull null
-                                    val mappedAbi = mapApkAbiToPrivAppDir(m.groupValues[1]) ?: return@mapNotNull null
-                                    Triple(entry, mappedAbi, m.groupValues[2])
+            val parent = outZip.parentFile?.let(FileIo::ensureDir) ?: File(".").canonicalFile
+            val tmpZip = File.createTempFile("${outZip.name}.", ".tmp", parent)
+            try {
+                FileOutputStream(tmpZip).use { fos ->
+                    BufferedOutputStream(fos).use { bout ->
+                        val counting = ZipStored.CountingOutputStream(bout)
+                        ZipOutputStream(counting).use { zout ->
+                            for (name in MODULE_TEMPLATE_FILES) {
+                                val rawBytes = readTemplateAsset(name)
+                                val bytes = normalizeLfIfTextTemplate(name, rawBytes)
+                                if (name == PERMISSIONS_XML_ENTRY) {
+                                    require(bytes.isNotEmpty()) {
+                                        "Mandatory permissions XML asset is empty: $PERMISSIONS_XML_ENTRY"
+                                    }
                                 }
-                                .sortedBy { "${it.second}/${it.third}" }
-                                .toList()
-                            for ((entry, mappedAbi, soName) in libEntries) {
-                                val bytes = zf.getInputStream(entry).use { it.readBytes() }
-                                ZipStored.putStoredBytes(
-                                    zout,
-                                    "$PRIV_APP_LIB_PREFIX/$mappedAbi/$soName",
-                                    bytes,
-                                    now,
-                                    offsetOut = counting
-                                )
+                                ZipStored.putStoredBytes(zout, name, bytes, now, offsetOut = counting)
                             }
+                            for (relPath in KaoriosPayloadAssets.NATIVE_LIB_RELATIVE_PATHS) {
+                                ZipStored.putStoredBytes(zout, relPath, readNativeLibAsset(relPath), now, offsetOut = counting)
+                            }
+                            ZipStored.putStoredBytes(zout, "module.prop", buildModulePropBytes(tag), now, offsetOut = counting)
+                            for (jar in newJars) {
+                                ZipStored.putStoredFile(zout, "system/framework/${jar.name}", jar, offsetOut = counting)
+                            }
+                            if (toolboxApk != null) {
+                                require(toolboxApk.isFile && toolboxApk.length() > 0L) {
+                                    "Toolbox APK file missing or empty: ${toolboxApk.absolutePath}"
+                                }
+                                ZipFile(toolboxApk).use { zf ->
+                                    require(zf.getEntry("AndroidManifest.xml") != null) {
+                                        "Toolbox APK is missing AndroidManifest.xml: ${toolboxApk.name}"
+                                    }
+                                    ZipStored.putStoredFile(zout, PRIV_APP_APK_ENTRY, toolboxApk, offsetOut = counting)
+                                    val selected = LinkedHashMap<String, SelectedLibEntry>()
+                                    val entries = zf.entries()
+                                    while (entries.hasMoreElements()) {
+                                        val entry = entries.nextElement()
+                                        if (entry.isDirectory) continue
+                                        val m = APK_LIB_SO_REGEX.matchEntire(entry.name) ?: continue
+                                        val rawAbi = m.groupValues[1]
+                                        val mappedAbi = mapApkAbiToPrivAppDir(rawAbi) ?: continue
+                                        val soName = m.groupValues[2]
+                                        require(isSafeSoName(soName)) {
+                                            "Unsafe native library name in Toolbox APK: ${entry.name}"
+                                        }
+                                        val targetKey = "$mappedAbi/$soName"
+                                        val prio = abiPriority(rawAbi)
+                                        val prev = selected[targetKey]
+                                        if (prev == null || prio > prev.priority) {
+                                            selected[targetKey] = SelectedLibEntry(entry, mappedAbi, soName, prio)
+                                        }
+                                    }
+                                    selected.entries
+                                        .sortedBy { it.key }
+                                        .forEach { (targetKey, item) ->
+                                            ZipStored.putStoredStream(
+                                                zip = zout,
+                                                entryName = "$PRIV_APP_LIB_PREFIX/$targetKey",
+                                                lastModified = now,
+                                                offsetOut = counting,
+                                                maxBytes = MAX_PRIV_APP_SO_BYTES
+                                            ) {
+                                                zf.getInputStream(item.entry)
+                                            }
+                                        }
+                                }
+                            }
+                            zout.finish()
+                            zout.flush()
+                            bout.flush()
+                            runCatching { fos.fd.sync() }
                         }
                     }
                 }
+                FileIo.moveAtomically(tmpZip, outZip)
+            } catch (t: Throwable) {
+                runCatching { Files.deleteIfExists(tmpZip.toPath()) }
+                throw t
             }
         }
 
         internal fun staleDexFilesToRemove(
             dexDecompDir: File,
             jarDecompDir: File,
-            editedMap: Map<String, com.kaorios.patcher.domain.model.DexEditedEntry>
+            editedMap: Map<String, DexEditedEntry>
         ): List<File> {
             val expectedFiles = editedMap.keys
                 .filter { File(dexDecompDir, it).isDirectory }
@@ -148,12 +224,12 @@ class BuildUseCase(private val ctx: Context) {
                 padded[0] * 1000 + padded[1] * 100 + padded[2] * 10 + padded[3]
             } else 0
             return buildString {
-                appendLine("id=kaoriostoolbox")
-                appendLine("name=KaoriosToolbox")
-                appendLine("author=Kousei_VN")
-                appendLine("version=$version")
-                appendLine("versionCode=$versionCode")
-                appendLine("description=Kaorios Toolbox")
+                append("id=kaoriostoolbox\n")
+                append("name=KaoriosToolbox\n")
+                append("author=Kousei_VN\n")
+                append("version=$version\n")
+                append("versionCode=$versionCode\n")
+                append("description=Kaorios Toolbox\n")
             }.toByteArray(Charsets.UTF_8)
         }
     }
@@ -199,8 +275,11 @@ class BuildUseCase(private val ctx: Context) {
             progress(ctx.getString(R.string.build_progress_logical_fmt, logicalName))
             val slotCompiled = try {
                 buildPerDex(dexDecompDir, jarDecompDir, progress)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                LogSink.e("Build", "slot $logicalName FAILED", t); throw t
+                LogSink.e("Build", "slot $logicalName FAILED", t)
+                throw t
             }
             compiled += slotCompiled
 
@@ -250,11 +329,13 @@ class BuildUseCase(private val ctx: Context) {
                             }
                         }
                     }
-                } catch (t: Throwable) {
-                    LogSink.e("Build", "Toolbox APK download failed", t)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    LogSink.e("Build", "Toolbox APK download failed", e)
                     throw IllegalStateException(
-                        ctx.getString(R.string.build_toolbox_apk_download_failed_fmt, t.message ?: "?"),
-                        t
+                        ctx.getString(R.string.build_toolbox_apk_download_failed_fmt, e.message ?: "?"),
+                        e
                     )
                 }
                 LogSink.detail("Build", "toolbox apk · ${asset.name} (${apkFile.length()}B)")
@@ -278,8 +359,11 @@ class BuildUseCase(private val ctx: Context) {
             try {
                 SafUtils.exportFilesToTree(ctx, exportTreeUri, finalOutputs)
                 LogSink.detail("Build", "export · ${finalOutputs.size} file(s) → SAF")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
-                LogSink.e("Build", "Export SAF failed", t); throw t
+                LogSink.e("Build", "Export SAF failed", t)
+                throw t
             }
         }
 
@@ -324,11 +408,15 @@ class BuildUseCase(private val ctx: Context) {
     ): Int {
         val map = DexEditedStore.read(dexDecompDir)
         if (map.isEmpty()) {
-            LogSink.w("Build", "dex_edited.json empty · ${dexDecompDir.name}"); return 0
+            LogSink.w("Build", "dex_edited.json empty · ${dexDecompDir.name}")
+            return 0
         }
         val toBuild = map.filterValues { it.value == 1 }
         val kept = map.filterValues { it.value != 1 }
-        LogSink.detail("Build", "dex_edited · compile=${toBuild.size} [${toBuild.entries.joinToString { "${it.key}:v${it.value.version}" }}] keep=${kept.size} [${kept.keys.joinToString()}]")
+        LogSink.detail(
+            "Build",
+            "dex_edited · compile=${toBuild.size} [${toBuild.entries.joinToString { "${it.key}:v${it.value.version}" }}] keep=${kept.size} [${kept.keys.joinToString()}]"
+        )
 
         // Remove stale .dex files from jar_decomp whose smali dir no longer exists or is absent from dex_edited.
         staleDexFilesToRemove(dexDecompDir, jarDecompDir, map).forEach {
@@ -339,21 +427,24 @@ class BuildUseCase(private val ctx: Context) {
         toBuild.forEach { (dexName, entry) ->
             val smaliRoot = File(dexDecompDir, dexName)
             if (!smaliRoot.isDirectory) {
-                LogSink.w("Build", "SKIP $dexName — missing smali directory"); return@forEach
+                LogSink.w("Build", "SKIP $dexName — missing smali directory")
+                return@forEach
             }
             progress(ctx.getString(R.string.build_progress_compile_dex_fmt, dexName, entry.version))
             val t0 = System.currentTimeMillis()
             try {
                 val bytes = Smali.assemble(smaliRoot, entry.version)
                 val outDex = File(jarDecompDir, "$dexName.dex")
-                outDex.writeBytes(bytes)
+                FileIo.writeBytesAtomically(outDex, bytes)
                 LogSink.detail("Build", "smali OK · $dexName (${bytes.size}B, ${System.currentTimeMillis() - t0}ms)")
                 compiled++
-            } catch (t: Throwable) {
-                LogSink.e("Build", "smali FAIL · $dexName: ${t.message}", t)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                LogSink.e("Build", "smali FAIL · $dexName: ${e.message}", e)
                 throw IllegalStateException(
-                    ctx.getString(R.string.build_compile_failed_fmt, dexName, t.message ?: "?"),
-                    t
+                    ctx.getString(R.string.build_compile_failed_fmt, dexName, e.message ?: "?"),
+                    e
                 )
             }
         }
@@ -372,12 +463,14 @@ class BuildUseCase(private val ctx: Context) {
         try {
             val bytes = Smali.assemble(smaliRoot, 39)
             val outDex = File(jarDecompDir, "classes.dex")
-            outDex.writeBytes(bytes)
+            FileIo.writeBytesAtomically(outDex, bytes)
             LogSink.detail("Build", "smali OK · merged (${bytes.size}B, ${System.currentTimeMillis() - t0}ms)")
             return 1
-        } catch (t: Throwable) {
-            LogSink.e("Build", "smali FAIL · merged: ${t.message}", t)
-            throw IllegalStateException(ctx.getString(R.string.build_compile_merged_failed_fmt, t.message ?: "?"), t)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            LogSink.e("Build", "smali FAIL · merged: ${e.message}", e)
+            throw IllegalStateException(ctx.getString(R.string.build_compile_merged_failed_fmt, e.message ?: "?"), e)
         }
     }
 }

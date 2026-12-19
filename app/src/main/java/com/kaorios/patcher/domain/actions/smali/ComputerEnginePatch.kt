@@ -128,7 +128,10 @@ object ComputerEnginePatch {
         val count = hookCount(body)
         require(count == 1) { "expected exactly one shouldHideAppListForCaller hook; found $count" }
 
-        if (GET_PACKAGE_NAME_CALL !in body) {
+        val usesHighHook = Regex(
+            "invoke-static/range\\s*\\{v\\d+\\s*\\.\\.\\s*v\\d+\\},\\s*" + Regex.escape(HOOK)
+        ).containsMatchIn(body)
+        if (usesHighHook || GET_PACKAGE_NAME_CALL !in body) {
             // Nhánh high-register: kiểm tra ngược frame từ directive.
             val localsDirective = LOCALS_RE.find(body)
             val registersDirective = REGISTERS_RE.find(body)
@@ -176,10 +179,10 @@ object ComputerEnginePatch {
     private fun compact(value: String): String =
         value.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
 
-    /** Vị trí chèn: sau `.registers`/`.locals`, `.param`, và header `.annotation`. */
+    /** Vị trí chèn: sau `.registers`/`.locals`, toàn bộ `.param`..`.end param`, và `.annotation`..`.end annotation`. */
     private fun findInjectionPoint(body: String): Int {
         var injectedOffset = 0
-        var inAnnotation = false
+        var annotationDepth = 0
         var position = 0
 
         while (position < body.length) {
@@ -188,21 +191,34 @@ object ComputerEnginePatch {
             val stripped = body.substring(position, lineEnd).trim()
 
             when {
-                stripped.isEmpty() -> Unit
+                annotationDepth > 0 -> {
+                    injectedOffset = lineEnd
+                    when {
+                        stripped.startsWith(".annotation ") || stripped == ".annotation" ||
+                            stripped.startsWith(".subannotation ") || stripped == ".subannotation" ->
+                            annotationDepth++
+                        stripped.startsWith(".end annotation") || stripped.startsWith(".end subannotation") ->
+                            annotationDepth--
+                    }
+                }
+                stripped.isEmpty() || stripped.startsWith("#") -> Unit
                 stripped.startsWith(".method") -> Unit
                 stripped.startsWith(".registers") || stripped.startsWith(".locals") -> {
                     injectedOffset = lineEnd
                 }
-                stripped.startsWith(".param") -> {
+                stripped.startsWith(".param ") || stripped == ".param" || stripped.startsWith(".end param") -> {
                     injectedOffset = lineEnd
                 }
-                stripped.startsWith(".annotation") -> {
-                    inAnnotation = true
+                stripped.startsWith(".annotation ") || stripped == ".annotation" ||
+                    stripped.startsWith(".subannotation ") || stripped == ".subannotation" -> {
+                    annotationDepth++
                     injectedOffset = lineEnd
                 }
-                inAnnotation -> {
+                stripped.startsWith(".end annotation") || stripped.startsWith(".end subannotation") -> {
                     injectedOffset = lineEnd
-                    if (stripped.startsWith(".end annotation")) inAnnotation = false
+                }
+                stripped.startsWith(".prologue") || stripped.startsWith(".line ") -> {
+                    if (injectedOffset > 0) injectedOffset = lineEnd
                 }
                 else -> return injectedOffset
             }
@@ -230,19 +246,32 @@ object ComputerEnginePatch {
         val regMatch = REGISTERS_RE.find(body)
         val locMatch = LOCALS_RE.find(body)
         var updatedBody = body
-        var hookReg: String
-        var newLocals: Int
+        var hookReg = "v0"
+        var useHighHook = false
 
         when {
             locMatch != null -> {
                 val currentLocs = locMatch.groups["num"]!!.value.toInt()
-                updatedBody = SmaliOps.canonicalizeParamAliasesAtBase(body, currentLocs, paramWidth)
-                newLocals = currentLocs + 1
-                hookReg = "v$currentLocs"
-                val indent = locMatch.groups["indent"]!!.value
-                updatedBody = updatedBody.substring(0, locMatch.range.first) +
-                    "$indent.locals $newLocals$newline" +
-                    updatedBody.substring(locMatch.range.last + 1)
+                if (SmaliOps.hasRangeCrossingBoundary(body, currentLocs) ||
+                    maxOf(currentLocs + paramWidth, currentLocs) > 15
+                ) {
+                    useHighHook = true
+                } else {
+                    val canonical = SmaliOps.canonicalizeParamAliasesAtBase(body, currentLocs, paramWidth)
+                    try {
+                        SmaliOps.verifyRegisterEncoding(canonical, currentLocs + 1 + paramWidth, paramWidth)
+                        val newLocals = currentLocs + 1
+                        hookReg = "v$currentLocs"
+                        val updatedLoc = LOCALS_RE.find(canonical)
+                            ?: error("missing .locals directive after parameter canonicalization")
+                        val indent = updatedLoc.groups["indent"]!!.value
+                        updatedBody = canonical.substring(0, updatedLoc.range.first) +
+                            "$indent.locals $newLocals$newline" +
+                            canonical.substring(updatedLoc.range.last + 1)
+                    } catch (_: IllegalArgumentException) {
+                        useHighHook = true
+                    }
+                }
             }
 
             regMatch != null -> {
@@ -252,19 +281,32 @@ object ComputerEnginePatch {
                     ".registers $currentRegs is less than parameter count $paramWidth"
                 }
                 // `.registers` có thể tham chiếu slot tham số bằng vN. Thêm local sẽ dịch
-                // thanh ghi vật lý, nên chuẩn hoá alias về pN trước khi đổi sang `.locals`.
-                updatedBody = SmaliOps.canonicalizeParamAliasesAtBase(body, existingLocals, paramWidth)
-                newLocals = existingLocals + 1
-                hookReg = "v$existingLocals"
-                val indent = regMatch.groups["indent"]!!.value
-                updatedBody = updatedBody.substring(0, regMatch.range.first) +
-                    "$indent.locals $newLocals$newline" +
-                    updatedBody.substring(regMatch.range.last + 1)
+                // thanh ghi vật lý; nếu /range vắt qua ranh giới hoặc vượt giới hạn 4-bit
+                // thì phải đi nhánh highHook thay vì bump phẳng.
+                if (SmaliOps.hasRangeCrossingBoundary(body, existingLocals) ||
+                    maxOf(existingLocals + paramWidth, existingLocals) > 15
+                ) {
+                    useHighHook = true
+                } else {
+                    val canonical = SmaliOps.canonicalizeParamAliasesAtBase(body, existingLocals, paramWidth)
+                    try {
+                        SmaliOps.verifyRegisterEncoding(canonical, existingLocals + 1 + paramWidth, paramWidth)
+                        val newLocals = existingLocals + 1
+                        hookReg = "v$existingLocals"
+                        val updatedReg = REGISTERS_RE.find(canonical)
+                            ?: error("missing .registers directive after parameter canonicalization")
+                        val indent = updatedReg.groups["indent"]!!.value
+                        updatedBody = canonical.substring(0, updatedReg.range.first) +
+                            "$indent.locals $newLocals$newline" +
+                            canonical.substring(updatedReg.range.last + 1)
+                    } catch (_: IllegalArgumentException) {
+                        useHighHook = true
+                    }
+                }
             }
 
             else -> {
                 hookReg = "v0"
-                newLocals = 1
                 val firstLineEnd = updatedBody.indexOf('\n').let { if (it < 0) updatedBody.length else it + 1 }
                 updatedBody = updatedBody.substring(0, firstLineEnd) +
                     "    .locals 1$newline" +
@@ -272,11 +314,8 @@ object ComputerEnginePatch {
             }
         }
 
-        val localsMatch = LOCALS_RE.find(updatedBody)
-        val declaredLocals = localsMatch?.groups?.get("num")?.value?.toInt() ?: 1
-
-        if (maxOf(declaredLocals + paramWidth - 1, hookReg.drop(1).toInt()) > 15) {
-            // Không đủ thanh ghi 4-bit: dựng lại toàn bộ method quanh vùng scratch cao.
+        if (useHighHook) {
+            // Không đủ thanh ghi 4-bit hoặc có /range vắt ranh giới: dựng lại toàn bộ method quanh vùng scratch cao.
             val originalDirective = LOCALS_RE.find(body) ?: REGISTERS_RE.find(body)
             require(originalDirective != null) { "missing register directive for high-register hook" }
             val oldCount = originalDirective.groups["num"]!!.value.toInt()
@@ -287,21 +326,22 @@ object ComputerEnginePatch {
                 "UNSUPPORTED_LAYOUT: high-register scratch exceeds 8-bit limits"
             }
 
-            val rebuilt = buildString {
-                body.lineSequence().forEach { line ->
-                    if (line.trimStart().startsWith(".param")) {
-                        append(line).append('\n')
-                    } else {
-                        // Thanh ghi trong string/comment là data, phải giữ nguyên byte.
-                        val rewritten = SmaliOps.replaceInCode(line) { code ->
-                            Regex("(?<![\\w/$;>:])p(\\d+)(?![\\w/$;])").replace(code) { m ->
-                                "v${oldBase + m.groupValues[1].toInt()}"
-                            }
+            val trailingNl = if (body.endsWith("\n") || body.endsWith("\r")) newline else ""
+            val rebuilt = body.trimEnd('\r', '\n').split(Regex("\\r?\\n")).joinToString(newline) { line ->
+                val trimmed = line.trimStart()
+                if (trimmed.startsWith(".param ") || trimmed == ".param" || trimmed.startsWith(".end param")) {
+                    line
+                } else {
+                    // Thanh ghi trong string/comment là data, phải giữ nguyên byte.
+                    val (inst, suffix) = SmaliOps.splitCodeAndComment(line)
+                    val rewritten = SmaliOps.replaceInCode(inst) { code ->
+                        Regex("(?<![\\w/$;>:])p(\\d+)(?![\\w/$;])").replace(code) { m ->
+                            "v${oldBase + m.groupValues[1].toInt()}"
                         }
-                        append(rewritten).append('\n')
                     }
+                    rewritten + suffix
                 }
-            }
+            } + trailingNl
 
             val directive = LOCALS_RE.find(rebuilt) ?: REGISTERS_RE.find(rebuilt)
             require(directive != null) { "missing register directive after parameter rewrite" }

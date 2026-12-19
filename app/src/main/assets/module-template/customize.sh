@@ -1,10 +1,22 @@
 SKIPUNZIP=0
 
-ui_print() {
-  echo "$1"
+if ! command -v ui_print >/dev/null 2>&1; then
+  ui_print() {
+    echo "$1"
+  }
+fi
+
+fail_install() {
+  if [ -n "$1" ]; then
+    ui_print "$1"
+  fi
+  if command -v abort >/dev/null 2>&1; then
+    abort
+  fi
+  exit 1
 }
 
-FRAMEWORK_JAR="$MODPATH/system/framework/framework.jar"
+FRAMEWORK_DIR="$MODPATH/system/framework"
 LIBKAORI_64="$MODPATH/system/lib64/libkaoripif.so"
 LIBKAORI_32="$MODPATH/system/lib/libkaoripif.so"
 
@@ -12,28 +24,37 @@ ui_print " "
 ui_print "KaoriosToolbox Module"
 ui_print "────────────────────────────"
 
-if [ ! -f "$FRAMEWORK_JAR" ]; then
-  ui_print "❌ ERROR: framework.jar not found in the module!"
+if [ ! -d "$FRAMEWORK_DIR" ]; then
+  ui_print "❌ ERROR: system/framework directory not found in the module!"
   ui_print "➡️  Please verify the module structure."
-  abort
+  fail_install
 fi
 
-FILE_SIZE=$(stat -c %s "$FRAMEWORK_JAR" 2>/dev/null)
+JAR_COUNT=0
+for JAR_FILE in "$FRAMEWORK_DIR"/*.jar; do
+  [ -f "$JAR_FILE" ] || continue
+  JAR_NAME=$(basename "$JAR_FILE")
+  FILE_SIZE=$(stat -c %s "$JAR_FILE" 2>/dev/null || wc -c < "$JAR_FILE" 2>/dev/null)
+  if [ -z "$FILE_SIZE" ] || [ "$FILE_SIZE" -eq 0 ]; then
+    ui_print "❌ ERROR: $JAR_NAME is a 0 KB template file"
+    ui_print " "
+    ui_print "➡️  INSTRUCTIONS:"
+    ui_print "   1. Extract the module ZIP"
+    ui_print "   2. Replace the file at:"
+    ui_print "      system/framework/$JAR_NAME"
+    ui_print "   3. Repack the ZIP and flash again"
+    ui_print " "
+    fail_install "⛔ Installation aborted"
+  fi
+  ui_print "✅ $JAR_NAME is valid (${FILE_SIZE} bytes)."
+  JAR_COUNT=$((JAR_COUNT + 1))
+done
 
-if [ -z "$FILE_SIZE" ] || [ "$FILE_SIZE" -eq 0 ]; then
-  ui_print "❌ ERROR: framework.jar is a 0 KB template file"
-  ui_print " "
-  ui_print "➡️  INSTRUCTIONS:"
-  ui_print "   1. Extract the module ZIP"
-  ui_print "   2. Replace the file at:"
-  ui_print "      system/framework/framework.jar"
-  ui_print "   3. Repack the ZIP and flash again"
-  ui_print " "
-  ui_print "⛔ Installation aborted"
-  abort
+if [ "$JAR_COUNT" -eq 0 ]; then
+  ui_print "❌ ERROR: No framework JAR found in system/framework!"
+  ui_print "➡️  Please verify the module structure."
+  fail_install
 fi
-
-ui_print "✅ framework.jar is valid."
 
 if [ -d "$MODPATH/system/framework" ]; then
   set_perm_recursive "$MODPATH/system/framework" 0 0 0755 0644

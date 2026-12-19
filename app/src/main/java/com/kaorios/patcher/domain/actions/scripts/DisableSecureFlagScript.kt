@@ -3,6 +3,7 @@ package com.kaorios.patcher.domain.actions.scripts
 import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.SmaliEngine
+import com.kaorios.patcher.domain.actions.smali.SmaliOps
 
 /**
  * Script "Disable SecureFlag" — chèn hook `Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z`
@@ -30,18 +31,19 @@ object DisableSecureFlagScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
+            val lbl = SmaliOps.uniqueLabel(":cond_kaorios_sec", m.body.joinToString("\n"))
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
                 move-result v0
 
-                if-eqz v0, :cond_kaorios
+                if-eqz v0, $lbl
 
                 const/4 v0, 0x1
 
                 return v0
 
-                :cond_kaorios
+                $lbl
             """.trimIndent()
             SmaliEngine.insertAfterRegisters(m, block)
         },
@@ -76,18 +78,19 @@ object DisableSecureFlagScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
+            val lbl = SmaliOps.uniqueLabel(":cond_kaorios_sec", m.body.joinToString("\n"))
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
                 move-result v0
 
-                if-eqz v0, :cond_kaorios
+                if-eqz v0, $lbl
 
                 const/4 v0, 0x0
 
                 return v0
 
-                :cond_kaorios
+                $lbl
             """.trimIndent()
             SmaliEngine.insertAfterRegisters(m, block)
         },
@@ -100,20 +103,41 @@ object DisableSecureFlagScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return@ScriptOp
+            val lbl = SmaliOps.uniqueLabel(":cond_kaorios_sec", m.body.joinToString("\n"))
             val block = """
                 invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
                 move-result v0
 
-                if-eqz v0, :cond_kaorios
+                if-eqz v0, $lbl
 
                 return-void
 
-                :cond_kaorios
+                $lbl
             """.trimIndent()
             SmaliEngine.insertAfterRegisters(m, block)
         }
     )
+
+    private fun physicalRegister(m: SmaliEngine.MutableMethod, reg: String): Int {
+        val num = reg.drop(1).toIntOrNull()
+            ?: error("DisableSecureFlag: invalid register token '$reg'")
+        if (!reg.startsWith("p")) return num
+        val dirLine = m.body.firstOrNull {
+            val t = it.trimStart()
+            t.startsWith(".registers ") || t.startsWith(".locals ")
+        } ?: error("DisableSecureFlag: missing register directive in ${SmaliEngine.methodName(m)}")
+        val match = Regex("""^\s*\.(registers|locals)\s+(\d+)\s*$""").matchEntire(dirLine)
+            ?: error("DisableSecureFlag: malformed register directive '$dirLine'")
+        val count = match.groupValues[2].toInt()
+        val locals = if (match.groupValues[1] == "locals") {
+            count
+        } else {
+            count - SmaliEngine.paramRegisterCount(m.header, SmaliEngine.methodSignature(m.header))
+        }
+        require(locals >= 0) { "DisableSecureFlag: invalid parameter layout in ${SmaliEngine.methodName(m)}" }
+        return locals + num
+    }
 
     internal fun patchCaptureDisplayMethod(m: SmaliEngine.MutableMethod): Boolean {
         if (m.body.any { "KaoriosHook;->isSecureFlag" in it }) return false
@@ -121,22 +145,27 @@ object DisableSecureFlagScript : ActionScript {
             m,
             anchorContains = "Lcom/android/server/wm/WindowManagerServiceStub;->notAllowCaptureDisplay(Lcom/android/server/wm/RootWindowContainer;I)Z"
         ) { movedReg, newReg ->
-            val movedNum = movedReg.drop(1).toIntOrNull() ?: 0
-            val clearOp = if (movedReg.startsWith("v") && movedNum > 15) {
+            val movedPhys = physicalRegister(m, movedReg)
+            val newPhys = physicalRegister(m, newReg)
+            require(movedPhys in 0..255 && newPhys in 0..255) {
+                "DisableSecureFlag: register exceeds 8-bit encoding limit ($movedReg=v$movedPhys, $newReg=v$newPhys)"
+            }
+            val clearOp = if (movedPhys > 15) {
                 "const/16 $movedReg, 0x0"
             } else {
                 "const/4 $movedReg, 0x0"
             }
+            val lbl = SmaliOps.uniqueLabel(":cond_kaorios_sec", m.body.joinToString("\n"))
             """
             invoke-static {}, Landroid/security/kaorios/KaoriosHook;->isSecureFlag()Z
 
             move-result $newReg
 
-            if-eqz $newReg, :cond_kaorios
+            if-eqz $newReg, $lbl
 
             $clearOp
 
-            :cond_kaorios
+            $lbl
             """.trimIndent()
         }
     }
