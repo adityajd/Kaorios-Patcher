@@ -923,7 +923,7 @@ object SmaliEngine {
     }
 
     private val KNOWN_HOOK_INVOKE_RE = Regex(
-        """^\s*invoke-(?:static|virtual|direct|interface)(?:/range)?\s+\{[^}]*\},\s*(?:L(?:android/security/kaorios|com/android/internal/util/kaorios|com/kousei/kaorios)/[^;\s]+;|L[^;\s]*(?:KaoriosHook|KaoriKeybox\w*|KaoriProps\w*|TrickyStore\w*|NTHooks|KeyboxHook\w*|AttestationHook\w*)[^;\s]*;)->"""
+        """^\s*invoke-(?:static|virtual|direct|interface)(?:/range)?\s+\{[^}]*\},\s*(?:L(?:android/security/kaorios|com/android/internal/util/kaorios|com/kousei/kaorios)/[^;\s]+;|L[^;\s]*(?:KaoriosHook|KaoriKeybox\w*|KaoriProps\w*|TrickyStore\w*|NTHooks|NexAlloyRuntime|PifEarlyInit|KeyboxHook\w*|AttestationHook\w*)[^;\s]*;)->"""
     )
     private val MOVE_RESULT_REG_RE = Regex("""^\s*move-result(?:-object|-wide)?\s+([vp]\d+)\s*$""")
     private val LABEL_ONLY_RE = Regex("""^\s*(:[A-Za-z_$][A-Za-z0-9_$]*)\s*$""")

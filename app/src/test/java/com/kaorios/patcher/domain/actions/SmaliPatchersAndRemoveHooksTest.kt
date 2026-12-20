@@ -750,4 +750,56 @@ class SmaliPatchersAndRemoveHooksTest {
         expectThrows { SmaliEngine.insertAfterEndAnnotation(crossingLocalsMethod, "const/4 v1, 0x0") }
         assertTrue(crossingLocalsMethod.render().contains(".locals 1"))
     }
+
+    @Test
+    fun removeHooksScriptStripsNtManagerInstrumentationVoidInvokesAndKeepsStock() {
+        val op9 = RemoveHooksScript.operations.first {
+            it.key == "framework/Instrumentation.newApplication_ClassContext#ntmanager"
+        }
+        val m1 = toMutable(
+            """
+            .method public static newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;
+                .registers 3
+                invoke-static {p1}, Landroid/security/ntmanager/PifEarlyInit;->init(Landroid/content/Context;)V
+                invoke-static {p1}, Landroid/security/ntmanager/NexAlloyRuntime;->initBeforeApplication(Landroid/content/Context;)V
+                invoke-virtual {p0}, Ljava/lang/Class;->newInstance()Ljava/lang/Object;
+                move-result-object v0
+                check-cast v0, Landroid/app/Application;
+                invoke-virtual {v0, p1}, Landroid/app/Application;->attach(Landroid/content/Context;)V
+                invoke-static {p1}, Landroid/security/ntmanager/NTHooks;->initContext(Landroid/content/Context;)V
+                invoke-static {p1}, Lcom/example/Keep;->afterAttach(Landroid/content/Context;)V
+                return-object v0
+            .end method
+            """
+        )
+        op9.transform(m1)
+        val r1 = m1.render()
+        assertFalse(r1.contains("PifEarlyInit;->init"))
+        assertFalse(r1.contains("NexAlloyRuntime;->initBeforeApplication"))
+        assertFalse(r1.contains("NTHooks;->initContext"))
+        assertTrue(r1.contains("Application;->attach"))
+        assertTrue(r1.contains("Lcom/example/Keep;->afterAttach"))
+
+        val op10 = RemoveHooksScript.operations.first {
+            it.key == "framework/Instrumentation.newApplication_LoaderStringContext#ntmanager"
+        }
+        val m2 = toMutable(
+            """
+            .method public newApplication(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Context;)Landroid/app/Application;
+                .registers 5
+                invoke-static/range {p3 .. p3}, Landroid/security/ntmanager/NTHooks;->initContext(Landroid/content/Context;)V
+                invoke-virtual {p1, p2}, Ljava/lang/ClassLoader;->loadClass(Ljava/lang/String;)Ljava/lang/Class;
+                move-result-object v0
+                invoke-static {v0, p3}, Landroid/app/Instrumentation;->newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;
+                move-result-object v0
+                return-object v0
+            .end method
+            """
+        )
+        op10.transform(m2)
+        val r2 = m2.render()
+        assertFalse(r2.contains("NTHooks;->initContext"))
+        assertTrue(r2.contains("loadClass(Ljava/lang/String;)Ljava/lang/Class;"))
+        assertTrue(r2.contains("Instrumentation;->newApplication(Ljava/lang/Class;Landroid/content/Context;)"))
+    }
 }

@@ -125,7 +125,37 @@ object RemoveHooksScript : ActionScript {
             checkBannedWords = false
         ) { m ->
             SmaliEngine.removeKaoriPropsInvokeLines(m)
+        },
+
+        // Op 9: Instrumentation.newApplication(Class, Context) — gỡ các void invoke NTManager/NexAlloy/PifEarlyInit.
+        ScriptOp(
+            key = "framework/Instrumentation.newApplication_ClassContext#ntmanager",
+            classDescriptor = "Landroid/app/Instrumentation;",
+            methodSignature = "newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;",
+            checkBannedWords = false
+        ) { m ->
+            SmaliEngine.removeRecognizedHooksInRange(
+                m,
+                hookInvokeRe = NTMANAGER_INIT_VOID_HOOK_RE
+            )
+        },
+
+        // Op 10: Instrumentation.newApplication(ClassLoader, String, Context) — gỡ các void invoke NTManager/NexAlloy/PifEarlyInit.
+        ScriptOp(
+            key = "framework/Instrumentation.newApplication_LoaderStringContext#ntmanager",
+            classDescriptor = "Landroid/app/Instrumentation;",
+            methodSignature = "newApplication(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Context;)Landroid/app/Application;",
+            checkBannedWords = false
+        ) { m ->
+            SmaliEngine.removeRecognizedHooksInRange(
+                m,
+                hookInvokeRe = NTMANAGER_INIT_VOID_HOOK_RE
+            )
         }
+    )
+
+    private val NTMANAGER_INIT_VOID_HOOK_RE = Regex(
+        """^\s*invoke-static(?:/range)?\s+\{[^}]*\},\s*Landroid/security/ntmanager/(?:NTHooks;->initContext|NexAlloyRuntime;->initBeforeApplication|PifEarlyInit;->init)\(Landroid/content/Context;\)V\s*$"""
     )
 
     /** Danh sách tên thư mục (exact, case-sensitive) cần xóa để loại bỏ hook bên trong. */
