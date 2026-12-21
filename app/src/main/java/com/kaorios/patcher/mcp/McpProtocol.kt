@@ -34,6 +34,12 @@ interface McpBackend {
     suspend fun writeSmali(workDir: String?, path: String, content: String?, target: String?, replacement: String?): String
     suspend fun decompileToJava(workDir: String?, path: String, includeSiblings: Boolean): String
     suspend fun runActions(workDir: String?, scripts: List<String>, patchMode: String, redivisionLimit: Int?): String
+    suspend fun autoPatch(
+        androidVersion: Int?,
+        exportDir: String?,
+        includeToolboxApk: Boolean,
+        redivisionLimit: Int?
+    ): String
     suspend fun buildOutput(
         workDir: String?,
         kind: String,
@@ -234,6 +240,14 @@ class McpHandler(
                 }
             )
             add(
+                toolSchema("auto_patch", "ONE-SHOT auto mode: prepare from /system jars, scan for conflicting ROM hooks (NTHooks/old Kaorios/custom) and strip them, pick scripts + patch mode from the Android version, run with conflict-repair retry, and build the module. Only needs the Android version.") {
+                    prop("androidVersion", "integer", "Android version (13..17). Omit to use the host device's SDK_INT.")
+                    prop("exportDir", "string", "Optional output dir on device storage (e.g. /sdcard/Download/KaoriosOut)")
+                    prop("includeToolboxApk", "boolean", "Bundle latest KaoriosToolbox APK into priv-app (default false)")
+                    prop("redivisionLimit", "integer", "Optional method limit (20000..64000) for dex_redivision")
+                }
+            )
+            add(
                 toolSchema("build_output", "Compile marked classes*.dex (value=1), pack jar(s), and optionally create Magisk/KernelSU module zip.") {
                     prop("kind", "string", "MODULE or JAR (default MODULE)")
                     prop("workDir", "string", "Optional workspace path")
@@ -298,6 +312,12 @@ class McpHandler(
                     workDir = args.str("workDir"),
                     scripts = args.strList("scripts") ?: throw IllegalArgumentException("Missing scripts array"),
                     patchMode = args.str("patchMode") ?: "ORIGINAL",
+                    redivisionLimit = args.int("redivisionLimit")
+                )
+                "auto_patch" -> backend.autoPatch(
+                    androidVersion = args.int("androidVersion"),
+                    exportDir = args.str("exportDir"),
+                    includeToolboxApk = args.bool("includeToolboxApk") ?: false,
                     redivisionLimit = args.int("redivisionLimit")
                 )
                 "build_output" -> backend.buildOutput(

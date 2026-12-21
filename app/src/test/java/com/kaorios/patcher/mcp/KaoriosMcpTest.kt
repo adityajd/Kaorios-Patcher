@@ -35,6 +35,7 @@ class KaoriosMcpTest {
         override suspend fun writeSmali(workDir: String?, path: String, content: String?, target: String?, replacement: String?) = """{"ok":true,"path":"$path"}"""
         override suspend fun decompileToJava(workDir: String?, path: String, includeSiblings: Boolean) = """{"java":"class Foo {}"}"""
         override suspend fun runActions(workDir: String?, scripts: List<String>, patchMode: String, redivisionLimit: Int?) = """{"ok":true,"scripts":${scripts.size}}"""
+        override suspend fun autoPatch(androidVersion: Int?, exportDir: String?, includeToolboxApk: Boolean, redivisionLimit: Int?) = """{"ok":true,"sdkInt":$androidVersion}"""
         override suspend fun buildOutput(workDir: String?, kind: String, exportDir: String?, includeToolboxApk: Boolean) = """{"ok":true,"kind":"$kind"}"""
         override suspend fun getLogs(limit: Int, filter: String?) = "line1\nline2"
     }

@@ -731,4 +731,231 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
         }
         return filtered.takeLast(limit).joinToString("\n")
     }
+
+    // ── Auto patch ──────────────────────────────────────────────────────────────
+    // One-shot: prepare (system jars) → conflict scan → auto-remove → toolbox →
+    // hide/spoof extras → build. Only ask the user for the Android version; every
+    // other decision (script set, patch mode, conflict handling) is derived.
+
+    /** ROM hooks the toolbox refuses to coexist with — must be stripped first. */
+    private val CONFLICT_MARKERS = listOf(
+        "NTHooks", "ntmanager/NTHooks", "Landroid/security/ntmanager/",
+        "KaoriosHook", "KaoriosHooks", "com.android.internal.util.kaorios"
+    )
+
+    private fun autoScriptsFor(sdkInt: Int, hasConflicts: Boolean): List<String> {
+        val scripts = mutableListOf<String>()
+        if (hasConflicts) scripts += "remove_hooks"
+        if (sdkInt >= 35) scripts += "remove_invoke_custom" // A15+ R8 invoke-custom
+        if (sdkInt >= 37) scripts += "remove_build_flag"    // A17 Build$VERSION flags
+        scripts += "dex_redivision"
+        scripts += "kaoriostoolbox_206"
+        scripts += "hide_dev_options"
+        scripts += "hide_app"
+        scripts += "spoof_installed_source"
+        return scripts
+    }
+
+    private fun autoPatchModeFor(sdkInt: Int): String =
+        if (sdkInt >= 37) "ALL" else "ORIGINAL"
+
+    private suspend fun scanConflicts(workDir: File): List<String> =
+        withContext(Dispatchers.IO) {
+            val hits = mutableListOf<String>()
+            val roots = findDecompRoots(workDir)
+            for (marker in CONFLICT_MARKERS) {
+                var found = false
+                outer@ for (root in roots) {
+                    val seq = root.walkTopDown()
+                        .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
+                    for (file in seq) {
+                        val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
+                        for (line in lines) {
+                            val t = line.trimStart()
+                            if (t.startsWith("invoke-") && line.contains(marker, ignoreCase = true)) {
+                                found = true
+                                break@outer
+                            }
+                        }
+                        if (found) break
+                    }
+                }
+                if (found) hits += marker
+            }
+            hits
+        }
+
+    override suspend fun autoPatch(
+        androidVersion: Int?,
+        exportDir: String?,
+        includeToolboxApk: Boolean,
+        redivisionLimit: Int?
+    ): String = mutationMutex.withLock {
+        val sdk = androidVersion ?: Build.VERSION.SDK_INT
+
+        // 1. Prepare from system jars
+        LogSink.i("AutoPatch", "── auto: prepare (SDK $sdk) ──")
+        val prep = prepareWorkspaceLocked()
+
+        // 2. Conflict scan on the freshly decompiled tree
+        LogSink.i("AutoPatch", "── auto: conflict scan ──")
+        val conflicts = scanConflicts(prep.first)
+        LogSink.i("AutoPatch", "── auto: conflicts=${conflicts.size} ${conflicts.joinToString()} ──")
+
+        // 3. Derive script plan; drop scripts with no ops for this mode, resolve conflicts
+        val mode = autoPatchModeFor(sdk)
+        var scripts = autoScriptsFor(sdk, conflicts.isNotEmpty())
+        if (redivisionLimit != null) {
+            require(redivisionLimit in 20000..64000) {
+                "redivisionLimit must be between 20000 and 64000"
+            }
+            DexRedivisionScript.saveRedivisionLimit(prep.first, redivisionLimit)
+        }
+
+        // 4. Run with fail-fast + conflict auto-repair loop (max 2 retries)
+        var runReport = runActionsLocked(prep.first, scripts, mode, null)
+        var attempt = 0
+        while (!runReport.contains("\"ok\":true") && attempt < 2) {
+            attempt++
+            LogSink.i("AutoPatch", "── auto: run failed (attempt $attempt), retrying after hook strip ──")
+            // Force remove_hooks + retry — most failures are leftover conflicting hooks
+            if (!scripts.contains("remove_hooks")) scripts = listOf("remove_hooks") + scripts
+            runReport = runActionsLocked(prep.first, scripts, mode, null)
+        }
+
+        // 5. Build module
+        LogSink.i("AutoPatch", "── auto: build ──")
+        val build = buildOutputLocked(prep.first, "MODULE", exportDir, includeToolboxApk)
+
+        buildJsonObject {
+            put("ok", runReport.contains("\"ok\":true") && build.contains("\"ok\":true"))
+            put("sdkInt", sdk)
+            put("patchMode", mode)
+            put("workDir", prep.second)
+            putJsonArray("conflictsDetected") {
+                conflicts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+            }
+            putJsonArray("scripts") {
+                scripts.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+            }
+            put("runActions", runReport.take(4000))
+            put("build", build.take(4000))
+        }.toString()
+    }
+
+    /** prepareWorkspace bypassing the public API's mutex (we hold it already). */
+    private suspend fun prepareWorkspaceLocked(): Pair<File, String> {
+        val workMode = WorkMode.KAORIOS_PATCHER
+        val jarInputs = listOf(
+            PrepareWorkspaceUseCase.Input.JarInput(
+                logicalName = "framework",
+                displayName = "framework.jar",
+                source = PrepareWorkspaceUseCase.Input.Source.FilePath("/system/framework/framework.jar")
+            ),
+            PrepareWorkspaceUseCase.Input.JarInput(
+                logicalName = "services",
+                displayName = "services.jar",
+                source = PrepareWorkspaceUseCase.Input.Source.FilePath("/system/framework/services.jar")
+            )
+        )
+        val session = PrepareWorkspaceUseCase(ctx).invoke(
+            PrepareWorkspaceUseCase.Input(mode = workMode, inputs = jarInputs)
+        )
+        val wd = File(session.workDir).canonicalFile
+        activeWorkDir = wd
+        return wd to session.workDir
+    }
+
+    /** runActions without re-acquiring the mutex. */
+    private suspend fun runActionsLocked(
+        wd: File,
+        scripts: List<String>,
+        patchMode: String,
+        redivisionLimit: Int?
+    ): String {
+        val roots = findDecompRoots(wd)
+        require(roots.isNotEmpty()) { "Workspace has no *_dex_decomp directories." }
+        val mode = runCatching { PatchMode.valueOf(patchMode.uppercase()) }
+            .getOrElse { throw IllegalArgumentException("Invalid patchMode '$patchMode'.") }
+        val selected = scripts.map { id ->
+            ActionsRegistry.all.firstOrNull { it.script.id == id }
+                ?: throw IllegalArgumentException("Unknown script id '$id'. Valid: ${ActionsRegistry.all.joinToString { it.script.id }}")
+        }
+        Toolbox206Config.update(KaoriosPayloadAssets.OFFLINE_TAG)
+        UpdateKaoriosDexConfig.update(KaoriosPayloadAssets.OFFLINE_TAG)
+
+        val ordered = ActionsRegistry.sortForExecution(selected)
+        val runner = ActionRunner(ctx, wd, roots, patchMode = mode)
+        val results = mutableListOf<ActionRunner.RunResult>()
+        for (entry in ordered) {
+            val res = runner.run(entry.script) { /* logged */ }
+            results += res
+            if (!res.ok) break
+        }
+        return buildJsonObject {
+            put("ok", results.all { it.ok })
+            put("workDir", wd.absolutePath)
+            put("patchMode", mode.name)
+            putJsonArray("results") {
+                results.forEach { r ->
+                    add(buildJsonObject {
+                        put("scriptId", r.scriptId)
+                        put("ok", r.ok)
+                        r.error?.let { put("error", it) }
+                        putJsonObject("entries") {
+                            r.entries.forEach { (k, v) -> put(k, v) }
+                        }
+                    })
+                }
+            }
+        }.toString()
+    }
+
+    /** buildOutput without re-acquiring the mutex. */
+    private suspend fun buildOutputLocked(
+        wd: File,
+        kind: String,
+        exportDir: String?,
+        includeToolboxApk: Boolean
+    ): String {
+        val roots = findDecompRoots(wd)
+        val mode = detectWorkMode(roots)
+        val buildKind = runCatching { BuildUseCase.BuildKind.valueOf(kind.uppercase()) }
+            .getOrElse { throw IllegalArgumentException("Invalid build kind '$kind'.") }
+        val res = BuildUseCase(ctx).invoke(
+            workDir = wd,
+            mode = mode,
+            kind = buildKind,
+            exportTreeUri = null,
+            includeToolboxApk = includeToolboxApk
+        )
+        val copiedPaths = if (!exportDir.isNullOrBlank()) {
+            withContext(Dispatchers.IO) {
+                copyOutputsSafely(res.outputs, exportDir, allowedExportRoots(wd))
+            }
+        } else {
+            emptyList()
+        }
+        return buildJsonObject {
+            put("ok", true)
+            put("kind", buildKind.name)
+            res.compiledDex.let { put("compiledDex", it) }
+            res.moduleTag?.let { put("moduleTag", it) }
+            res.toolboxApkName?.let { put("toolboxApk", it) }
+            putJsonArray("outputs") {
+                res.outputs.forEach { f ->
+                    add(buildJsonObject {
+                        put("name", f.name)
+                        put("path", f.absolutePath)
+                        put("sizeBytes", f.length())
+                    })
+                }
+            }
+            if (copiedPaths.isNotEmpty()) {
+                putJsonArray("exportedPaths") {
+                    copiedPaths.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                }
+            }
+        }.toString()
+    }
 }
