@@ -170,8 +170,11 @@ class McpHandler(
                 "instructions",
                 "Offline Android framework/services smali patcher & Magisk/KernelSU module builder. " +
                     "ALWAYS start by calling `get_patch_skill` (or reading resource `kaorios://skill/patch-workflow` / prompt `kaorios_patch_workflow`). " +
-                    "Before running patches or building, ask the user about their Android version, ROM type, whether the ROM already contains older Kaorios/NTHooks/custom ROM hooks, and which patches they want. " +
-                    "Then run `prepare_workspace`, `run_actions`, and `build_output`, inspect `get_logs` + smali/Java if any hook conflicts or fails verification, repair with `write_smali` to match their ROM, and rebuild."
+                    "AUTO MODE is the default: ask the user ONLY their Android version (13..17), then call `auto_patch(androidVersion=N)` — " +
+                    "it prepares from /system jars, auto-detects and strips conflicting ROM hooks, picks the script set and patch mode from the version, " +
+                    "retries failed runs with a forced hook strip, and builds the MODULE zip in one call. " +
+                    "Only fall back to manual `prepare_workspace`/`run_actions`/`build_output` if auto_patch reports ok:false; " +
+                    "then inspect `get_logs` + smali/Java, repair with `write_smali`, and re-run `auto_patch`."
             )
         }
     }
