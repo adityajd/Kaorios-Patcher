@@ -52,7 +52,9 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             "NTHooks", "ntmanager/NTHooks", "Landroid/security/ntmanager/",
             "KaoriosHook", "KaoriosHooks", "Landroid/security/kaorios/",
             "com/android/internal/util/kaorios", "KaoriProps", "KaoriKeybox",
-            "KaoriFeatureOverrides"
+            "KaoriFeatureOverrides",
+            "ProjectRYUHook", "Landroid/security/ProjectRYUHook;", "com/projectryu/",
+            "projectryu\$stock\$"
         )
 
         internal fun normalizeAndroidVersionToSdk(versionOrSdk: Int): Int = when {
@@ -801,9 +803,19 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
                     if (rel.contains("/android/security/kaorios/", ignoreCase = true)) {
                         hits += "Landroid/security/kaorios/"
                     }
+                    if (rel.contains("/com/projectryu/", ignoreCase = true)) {
+                        hits += "com/projectryu/"
+                    }
+                    if (rel.endsWith("/android/security/ProjectRYUHook.smali", ignoreCase = true)) {
+                        hits += "ProjectRYUHook"
+                    }
                     val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
                     for (line in lines) {
                         val t = line.trimStart()
+                        if (t.startsWith(".method") && line.contains("projectryu\$stock\$", ignoreCase = true)) {
+                            hits += "projectryu\$stock\$"
+                            continue
+                        }
                         if (!t.startsWith("invoke-")) continue
                         for (marker in CONFLICT_MARKERS) {
                             if (marker !in hits && line.contains(marker, ignoreCase = true)) {

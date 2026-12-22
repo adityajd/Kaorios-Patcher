@@ -802,4 +802,147 @@ class SmaliPatchersAndRemoveHooksTest {
         assertTrue(r2.contains("loadClass(Ljava/lang/String;)Ljava/lang/Class;"))
         assertTrue(r2.contains("Instrumentation;->newApplication(Ljava/lang/Class;Landroid/content/Context;)"))
     }
+
+    @Test
+    fun projectRyuRemoverUnwrapsWrappersStripsVoidCallsAndGatesDeletionOnZeroRefs() {
+        val spiWithRyu = """
+            .class public Landroid/security/keystore2/AndroidKeyStoreSpi;
+            .super Ljava/security/KeyStoreSpi;
+
+            .method private whitelist test-api projectryu${'$'}stock${'$'}engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;
+                .locals 3
+                const/4 v0, 0x0
+                if-nez p1, :cond_ret
+                return-object v0
+                :cond_ret
+                const/4 v1, 0x1
+                new-array v2, v1, [Ljava/security/cert/Certificate;
+                aput-object v0, v2, v0
+                return-object v2
+                return-object v0
+            .end method
+
+            .method public whitelist test-api engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;
+                .registers 6
+                invoke-static {}, Landroid/security/ProjectRYUHook;->onCertificateChainRequested()V
+                invoke-direct/range {p0 .. p1}, Landroid/security/keystore2/AndroidKeyStoreSpi;->projectryu${'$'}stock${'$'}engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;
+                move-result-object v0
+                return-object v0
+            .end method
+
+            .method public engineGetCertificate(Ljava/lang/String;)Ljava/security/cert/Certificate;
+                .locals 2
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+
+        // Direct KeystorePatch on ProjectRYU wrapper must report an actionable hint.
+        val hintErr = TargetPatcher.apply("AndroidKeyStoreSpi.smali", spiWithRyu)
+        assertTrue(hintErr.error.orEmpty().contains("ProjectRYU"))
+
+        val (unwrappedSpi, spiStats) = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.unwrapTextWithStats(spiWithRyu)
+        assertEquals(1, spiStats.first)
+        assertFalse(unwrappedSpi.contains("projectryu\$stock\$"))
+        assertFalse(unwrappedSpi.contains("ProjectRYUHook"))
+        val patchedSpi = TargetPatcher.apply("AndroidKeyStoreSpi.smali", unwrappedSpi)
+        assertEquals(patchedSpi.error, TargetStatus.PATCHED, patchedSpi.status)
+
+        // Package-private methods (no modifier word) + static wrapper + void init call.
+        val pkgPrivate = """
+            .class public Lcom/android/server/wm/WindowState;
+            .super Ljava/lang/Object;
+
+            .method private projectryu${'$'}stock${'$'}isSecureLocked()Z
+                .registers 2
+                const/4 v0, 0x1
+                return v0
+            .end method
+
+            .method isSecureLocked()Z
+                .registers 2
+                invoke-static {}, Landroid/security/ProjectRYUHook;->isSecureFlag()Z
+                move-result v0
+                if-eqz v0, :cond_stock
+                const/4 v0, 0x0
+                return v0
+                :cond_stock
+                invoke-direct/range {p0 .. p0}, Lcom/android/server/wm/WindowState;->projectryu${'$'}stock${'$'}isSecureLocked()Z
+                move-result v0
+                return v0
+            .end method
+        """.trimIndent() + "\n"
+        val (unwrappedWs, wsStats) = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.unwrapTextWithStats(pkgPrivate)
+        assertEquals(1, wsStats.first)
+        assertTrue(unwrappedWs.contains(".method isSecureLocked()Z"))
+        assertFalse(unwrappedWs.contains("ProjectRYUHook"))
+
+        // Void lifecycle call removal must not disturb surrounding stock code.
+        val at = """
+            .class public Landroid/app/ActivityThread;
+            .super Ljava/lang/Object;
+            .method private handleBindApplication()V
+                .locals 1
+                invoke-static/range {v8 .. v8}, Landroid/security/ProjectRYUHook;->initContext(Landroid/content/Context;)V
+                invoke-static {}, Landroid/app/ActivityThreadStub;->get()Landroid/app/ActivityThreadStub;
+                return-void
+            .end method
+        """.trimIndent() + "\n"
+        val (unwrappedAt, atStats) = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.unwrapTextWithStats(at)
+        assertEquals(1, atStats.second)
+        assertFalse(unwrappedAt.contains("ProjectRYUHook"))
+        assertTrue(unwrappedAt.contains("ActivityThreadStub;->get()"))
+
+        // Fail-closed: refuse to unwrap if another method calls projectryu$stock$.
+        val externalCaller = """
+            .class public Ltest/Foo;
+            .super Ljava/lang/Object;
+            .method private static projectryu${'$'}stock${'$'}get(Ljava/lang/String;)Ljava/lang/String;
+                .locals 0
+                return-object p0
+            .end method
+            .method public static get(Ljava/lang/String;)Ljava/lang/String;
+                .locals 1
+                invoke-static {p0}, Landroid/security/ProjectRYUHook;->getSpoofedProperty(Ljava/lang/String;)Ljava/lang/String;
+                move-result-object v0
+                invoke-static/range {p0 .. p0}, Ltest/Foo;->projectryu${'$'}stock${'$'}get(Ljava/lang/String;)Ljava/lang/String;
+                move-result-object v0
+                return-object v0
+            .end method
+            .method public static other(Ljava/lang/String;)Ljava/lang/String;
+                .locals 1
+                invoke-static/range {p0 .. p0}, Ltest/Foo;->projectryu${'$'}stock${'$'}get(Ljava/lang/String;)Ljava/lang/String;
+                move-result-object v0
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+        val (_, extStats) = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.unwrapTextWithStats(externalCaller)
+        assertEquals(0, extStats.first)
+
+        // cleanupRoots deletes implementation classes only when 0 external refs remain.
+        val ws = tmp.newFolder("ryu_ws")
+        val fw = File(ws, "framework_dex_decomp").apply { mkdirs() }
+        val c1 = File(fw, "classes").apply { mkdirs() }
+        val c4 = File(fw, "classes4").apply { mkdirs() }
+        val ryuHook = File(c4, "android/security/ProjectRYUHook.smali").apply {
+            parentFile?.mkdirs(); writeText(".class public final Landroid/security/ProjectRYUHook;\n")
+        }
+        val ryuHelper = File(c4, "com/projectryu/ProjectRYUHelper.smali").apply {
+            parentFile?.mkdirs(); writeText(".class public final Lcom/projectryu/ProjectRYUHelper;\n")
+        }
+        val keptCaller = File(c1, "test/Remaining.smali").apply {
+            parentFile?.mkdirs()
+            writeText(".class Ltest/Remaining;\n.method foo()V\n    invoke-static {}, Landroid/security/ProjectRYUHook;->unknownHook()V\n    return-void\n.end method\n")
+        }
+        val resKept = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.cleanupRoots(listOf(fw))
+        assertEquals(0, resKept.deletedItems)
+        assertTrue(ryuHook.exists() && ryuHelper.exists())
+        assertEquals(1, resKept.remainingRefFiles.size)
+
+        keptCaller.writeText(".class Ltest/Remaining;\n.method foo()V\n    return-void\n.end method\n")
+        val resDeleted = com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover.cleanupRoots(listOf(fw))
+        assertTrue(resDeleted.deletedItems >= 2)
+        assertFalse(ryuHook.exists())
+        assertFalse(ryuHelper.exists())
+    }
 }

@@ -283,7 +283,13 @@ object KeystorePatch {
                 "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
         )
         val matches = pattern.findAll(normalizedBody).toList()
-        require(matches.isNotEmpty()) { "engineGetCertificateChain: leaf-array return not found" }
+        require(matches.isNotEmpty()) {
+            if ("projectryu\$stock\$engineGetCertificateChain" in content) {
+                "engineGetCertificateChain: ProjectRYU wrapper detected — run 'Remove Aosp/Custom rom Hooks' first"
+            } else {
+                "engineGetCertificateChain: leaf-array return not found"
+            }
+        }
 
         val returns = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
             .findAll(normalizedBody)
