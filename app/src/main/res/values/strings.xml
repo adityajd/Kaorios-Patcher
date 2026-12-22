@@ -141,7 +141,7 @@
     <string name="cd_import_dex">Import dex</string>
     <string name="cd_delete_selection">Delete selection</string>
     <string name="cd_export_merged_dex">Export merged dex</string>
-    <string name="cd_actions">Actions</string>
+    <string name="cd_actions">Auto patch</string>
     <string name="cd_build">Build</string>
     <string name="cd_save_log">Share log link</string>
     <string name="cd_back">Back</string>
@@ -301,4 +301,29 @@
     <string name="settings_log_paste_auto">Auto</string>
     <string name="settings_log_paste_nullpaste">NullPaste</string>
     <string name="settings_log_paste_pasteguru">Paste Guru</string>
+
+    <!-- ================= Android-only Auto Patch ================= -->
+    <string name="picker_hint_kaorios_auto">Pick framework.jar and services.jar, select your Android version, and tap Patch &amp; Build Module.</string>
+    <string name="auto_patch_android_label">Android version</string>
+    <string name="auto_patch_android_chip_fmt">Android %1$d</string>
+    <string name="auto_patch_detected_hint_fmt">Detected device: Android %1$d (SDK %2$d). Hooks, conflict cleanup, and build flags are chosen automatically.</string>
+    <string name="auto_patch_summary_base">Auto hooks + conflict cleanup</string>
+    <string name="auto_patch_summary_a15">Auto hooks + invoke-custom fix + conflict cleanup</string>
+    <string name="auto_patch_summary_a17">Auto hooks + invoke-custom + Build flags + conflict cleanup</string>
+    <string name="auto_patch_action_button">Patch &amp; Build Module</string>
+    <string name="auto_patch_open_workspace_button">Extract &amp; open workspace</string>
+    <string name="auto_patch_progress_scan">Scanning for hook conflicts…</string>
+    <string name="auto_patch_progress_retry">Retrying with conflict hook cleanup…</string>
+    <string name="auto_patch_progress_build_module">Building module ZIP…</string>
+    <string name="auto_patch_aborted_fmt">Auto patch failed (module build aborted): %1$s</string>
+    <string name="auto_patch_success_title">Module ready</string>
+    <string name="auto_patch_success_body_fmt">Android %1$d (SDK %2$d) · %3$s\nOutput: %4$s\nConflicts cleaned: %5$s</string>
+    <string name="auto_patch_success_none">None</string>
+    <string name="auto_patch_success_retried">Automatically retried with remove_hooks cleanup.</string>
+    <string name="auto_patch_success_open_workspace">Open workspace</string>
+    <string name="auto_patch_dialog_title">Auto Patch</string>
+    <string name="auto_patch_dialog_body">Select your Android version. All required hooks, conflict cleanup, and verification run automatically.</string>
+    <string name="auto_patch_dialog_confirm">Patch</string>
+    <string name="auto_patch_done_fmt">Auto patch OK · Android %1$d (%2$d/%3$d)</string>
+    <string name="auto_patch_progress_title">Auto patching…</string>
 </resources>

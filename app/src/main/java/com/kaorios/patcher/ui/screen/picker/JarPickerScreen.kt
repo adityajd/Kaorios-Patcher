@@ -3,6 +3,7 @@ package com.kaorios.patcher.ui.screen.picker
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,13 +16,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,10 +41,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,12 +56,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.kaorios.patcher.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kaorios.patcher.R
 import com.kaorios.patcher.data.framework.SystemFrameworkReader
+import com.kaorios.patcher.data.settings.EditorPrefs
 import com.kaorios.patcher.domain.model.WorkMode
+import com.kaorios.patcher.ui.component.AndroidVersionSelector
 import com.kaorios.patcher.util.FileIo
+import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -65,10 +75,13 @@ fun JarPickerScreen(
     vm: JarPickerViewModel = viewModel()
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state by vm.state.collectAsStateWithLifecycle()
+    val editorPrefs by remember { EditorPrefs.flow(ctx) }.collectAsState(initial = EditorPrefs.Snapshot())
+
     LaunchedEffect(mode) { vm.setMode(mode) }
 
-    // Cancel build when user presses back or leaves screen
+    // Cancel running job when user presses back or leaves screen
     DisposableEffect(Unit) {
         onDispose { vm.cancelBuild() }
     }
@@ -87,6 +100,22 @@ fun JarPickerScreen(
             }
             val name = FileIo.queryDisplayName(ctx.contentResolver, uri) ?: "input.jar"
             vm.onSafPicked(activeIndex, uri, name)
+        }
+    }
+
+    val moduleTreePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            vm.startAutoPatchAndBuild(
+                exportTreeUri = uri,
+                includeToolboxApk = editorPrefs.includeToolboxApk
+            )
         }
     }
 
@@ -114,13 +143,14 @@ fun JarPickerScreen(
             Modifier
                 .fillMaxSize()
                 .padding(inner)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 stringResource(
                     when (mode) {
-                        WorkMode.KAORIOS_PATCHER -> R.string.picker_hint_kaorios
+                        WorkMode.KAORIOS_PATCHER -> R.string.picker_hint_kaorios_auto
                         WorkMode.OTHER_JAR -> R.string.picker_hint_other
                     }
                 ),
@@ -156,6 +186,63 @@ fun JarPickerScreen(
                 )
             }
 
+            if (mode == WorkMode.KAORIOS_PATCHER) {
+                ElevatedCard(Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AndroidVersionSelector(
+                            selectedVersion = state.selectedAndroidVersion,
+                            detectedVersion = state.detectedAndroidVersion,
+                            detectedSdkInt = state.detectedSdkInt,
+                            enabled = !state.running,
+                            onSelect = vm::selectAndroidVersion
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !state.running) {
+                                    val next = !editorPrefs.includeToolboxApk
+                                    scope.launch {
+                                        EditorPrefs.update(ctx) { copy(includeToolboxApk = next) }
+                                    }
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Checkbox(
+                                checked = editorPrefs.includeToolboxApk,
+                                enabled = !state.running,
+                                onCheckedChange = { checked ->
+                                    scope.launch {
+                                        EditorPrefs.update(ctx) { copy(includeToolboxApk = checked) }
+                                    }
+                                }
+                            )
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .padding(start = 4.dp, top = 8.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.browser_build_include_toolbox_apk),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    stringResource(R.string.browser_build_include_toolbox_apk_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (state.running) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(
@@ -168,16 +255,91 @@ fun JarPickerScreen(
                 Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !state.running && state.entries.all { it.source != null },
-                onClick = { vm.start(onReady) }
-            ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null)
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.picker_start))
+            val allPicked = state.entries.isNotEmpty() && state.entries.all { it.source != null }
+            if (mode == WorkMode.KAORIOS_PATCHER) {
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.running && allPicked,
+                    onClick = { moduleTreePicker.launch(null) }
+                ) {
+                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.auto_patch_action_button))
+                }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.running && allPicked,
+                    onClick = { vm.start(onReady) }
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.auto_patch_open_workspace_button))
+                }
+            } else {
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !state.running && allPicked,
+                    onClick = { vm.start(onReady) }
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.picker_start))
+                }
             }
         }
+    }
+
+    state.autoPatchSuccess?.let { success ->
+        val conflictsLabel = if (success.conflictsDetected.isEmpty()) {
+            stringResource(R.string.auto_patch_success_none)
+        } else {
+            success.conflictsDetected.joinToString(", ")
+        }
+        val outputLabel = if (success.toolboxApkName != null) {
+            "${success.outputName} (+ ${success.toolboxApkName})"
+        } else {
+            success.outputName
+        }
+        AlertDialog(
+            onDismissRequest = vm::consumeAutoPatchSuccess,
+            title = { Text(stringResource(R.string.auto_patch_success_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        stringResource(
+                            R.string.auto_patch_success_body_fmt,
+                            success.androidVersion,
+                            success.sdkInt,
+                            success.moduleTag,
+                            outputLabel,
+                            conflictsLabel
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (success.retriedWithRemoveHooks) {
+                        Text(
+                            stringResource(R.string.auto_patch_success_retried),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::consumeAutoPatchSuccess) {
+                    Text(stringResource(R.string.action_done))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val wd = success.workDir
+                    vm.consumeAutoPatchSuccess()
+                    onReady(wd)
+                }) {
+                    Text(stringResource(R.string.auto_patch_success_open_workspace))
+                }
+            }
+        )
     }
 
     if (showSystemPicker) {

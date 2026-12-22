@@ -136,7 +136,7 @@
     <string name="cd_import_dex">Import dex</string>
     <string name="cd_delete_selection">Xoá selection</string>
     <string name="cd_export_merged_dex">Export merged dex</string>
-    <string name="cd_actions">Actions</string>
+    <string name="cd_actions">Tự động patch</string>
     <string name="cd_build">Build</string>
     <string name="cd_save_log">Chia sẻ link log</string>
     <string name="cd_back">Quay lại</string>
@@ -296,4 +296,29 @@
     <string name="settings_log_paste_auto">Tự động</string>
     <string name="settings_log_paste_nullpaste">NullPaste</string>
     <string name="settings_log_paste_pasteguru">Paste Guru</string>
+
+    <!-- ================= Android-only Auto Patch ================= -->
+    <string name="picker_hint_kaorios_auto">Chọn framework.jar và services.jar, chọn phiên bản Android rồi nhấn Patch &amp; Build Module.</string>
+    <string name="auto_patch_android_label">Phiên bản Android</string>
+    <string name="auto_patch_android_chip_fmt">Android %1$d</string>
+    <string name="auto_patch_detected_hint_fmt">Máy hiện tại: Android %1$d (SDK %2$d). Hook, xoá xung đột và cờ build được tự động chọn.</string>
+    <string name="auto_patch_summary_base">Tự động hook + xoá xung đột</string>
+    <string name="auto_patch_summary_a15">Tự động hook + sửa invoke-custom + xoá xung đột</string>
+    <string name="auto_patch_summary_a17">Tự động hook + invoke-custom + cờ Build + xoá xung đột</string>
+    <string name="auto_patch_action_button">Patch &amp; Build Module</string>
+    <string name="auto_patch_open_workspace_button">Giải nén &amp; mở workspace</string>
+    <string name="auto_patch_progress_scan">Đang quét hook xung đột…</string>
+    <string name="auto_patch_progress_retry">Đang thử lại kèm xoá hook xung đột…</string>
+    <string name="auto_patch_progress_build_module">Đang đóng gói module ZIP…</string>
+    <string name="auto_patch_aborted_fmt">Auto patch thất bại (đã huỷ build module): %1$s</string>
+    <string name="auto_patch_success_title">Đã tạo module</string>
+    <string name="auto_patch_success_body_fmt">Android %1$d (SDK %2$d) · %3$s\nFile xuất: %4$s\nXung đột đã dọn: %5$s</string>
+    <string name="auto_patch_success_none">Không có</string>
+    <string name="auto_patch_success_retried">Đã tự động thử lại kèm remove_hooks.</string>
+    <string name="auto_patch_success_open_workspace">Mở workspace</string>
+    <string name="auto_patch_dialog_title">Tự động Patch</string>
+    <string name="auto_patch_dialog_body">Chỉ cần chọn phiên bản Android. Mọi hook cần thiết, dọn xung đột và kiểm tra đều chạy tự động.</string>
+    <string name="auto_patch_dialog_confirm">Patch</string>
+    <string name="auto_patch_done_fmt">Auto patch OK · Android %1$d (%2$d/%3$d)</string>
+    <string name="auto_patch_progress_title">Đang tự động patch…</string>
 </resources>

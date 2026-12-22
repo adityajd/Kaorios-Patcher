@@ -8,22 +8,15 @@ import com.kaorios.patcher.R
 import com.kaorios.patcher.data.log.LogSink
 import com.kaorios.patcher.data.workspace.DexEditedStore
 import com.kaorios.patcher.domain.actions.ActionRunner
-import com.kaorios.patcher.domain.actions.ActionState
-import com.kaorios.patcher.domain.actions.ActionsRegistry
-import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
-import com.kaorios.patcher.domain.actions.PatchMode
-import com.kaorios.patcher.domain.actions.Toolbox206Config
-import com.kaorios.patcher.domain.actions.UpdateKaoriosDexConfig
-import com.kaorios.patcher.domain.actions.scripts.DexRedivisionScript
-import com.kaorios.patcher.domain.actions.scripts.DisableSecureFlagScript
-import com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script
-import com.kaorios.patcher.domain.actions.scripts.UpdateKaoriosDexScript
+import com.kaorios.patcher.domain.actions.AutoPatchExecutor
+import com.kaorios.patcher.domain.actions.AutoPatchPlan
 import com.kaorios.patcher.domain.model.DexEditedEntry
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.domain.usecase.BuildUseCase
 import com.kaorios.patcher.domain.usecase.ExportMergedDexUseCase
 import com.kaorios.patcher.domain.usecase.ImportDexUseCase
 import com.kaorios.patcher.util.FileIo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -615,257 +608,88 @@ class FileBrowserViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(buildDone = null, buildError = null)
     }
 
-    // ----------------------- Actions -----------------------
+    // ----------------------- Auto patch -----------------------
 
     data class ActionRunUi(
         val running: Boolean = false,
         val stage: String = "",
-        val results: List<ActionRunner.RunResult> = emptyList()
-    )
-
-    /**
-     * Trạng thái chờ nhập tag cho Toolbox hoặc UpdateKaoriosDex trước khi thực sự chạy actions.
-     * [scriptId] xác định script nào đang hỏi tag — dùng để pick đúng Config để update.
-     * [scriptName] hiển thị trên tiêu đề dialog.
-     */
-    data class TagInputUi(
-        val selected: List<ActionsRegistry.Entry> = emptyList(),
-        val patchMode: PatchMode = PatchMode.ORIGINAL,
-        val scriptId: String = ActionState.SCRIPT_ID_TOOLBOX_206,
-        val scriptName: String = "",
-        val tag: String = Toolbox206Config.DEFAULT_TAG,
-        val validating: Boolean = false,
-        val error: String? = null,
-        val showing: Boolean = false
-    )
-
-    /**
-     * Trạng thái chờ nhập limit cho DexRedivisionScript.
-     */
-    data class LimitInputUi(
-        val selected: List<ActionsRegistry.Entry> = emptyList(),
-        val patchMode: PatchMode = PatchMode.ORIGINAL,
-        val limit: String = "64000",
-        val error: String? = null,
-        val showing: Boolean = false
-    )
-
-    /**
-     * Cảnh báo đỏ với countdown 5s trước khi cho phép tiếp tục.
-     * Dùng cho UpdateKaoriosDex / DisableSecureFlag — các script có ràng buộc đặc thù.
-     */
-    data class WarnUi(
-        val selected: List<ActionsRegistry.Entry> = emptyList(),
-        val patchMode: PatchMode = PatchMode.ORIGINAL,
-        val scriptIds: List<String> = emptyList(),
-        val remainingSec: Int = 5,
-        val showing: Boolean = false
+        val androidVersion: Int? = null,
+        val results: List<ActionRunner.RunResult> = emptyList(),
+        val error: String? = null
     )
 
     private val _actionState = MutableStateFlow(ActionRunUi())
     val actionState: StateFlow<ActionRunUi> = _actionState.asStateFlow()
 
-    private val _tagInput = MutableStateFlow(TagInputUi())
-    val tagInput: StateFlow<TagInputUi> = _tagInput.asStateFlow()
-
-    private val _limitInput = MutableStateFlow(LimitInputUi())
-    val limitInput: StateFlow<LimitInputUi> = _limitInput.asStateFlow()
-
-    private val _warn = MutableStateFlow(WarnUi())
-    val warn: StateFlow<WarnUi> = _warn.asStateFlow()
-
-    private var warnJob: Job? = null
-
     /**
-     * Preflight trước khi chạy:
-     * 1. Nếu có UpdateKaoriosDex / DisableSecureFlag → show cảnh báo đỏ 5s trước.
-     * 2. Nếu có DexRedivisionScript → show limit dialog.
-     * 3. Nếu có Toolbox hoặc UpdateKaoriosDex → show tag dialog.
-     * 4. Còn lại → chạy thẳng.
-     *
-     * Các bước tách rời để có thể chaining: warning → limit/tag → execute.
+     * Runs the exact shared Android-version-only auto-patch pipeline on the open workspace.
+     * No manual per-hook/script selection is exposed to users.
      */
-    fun requestRunActions(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) {
-        val warnIds = selected.map { it.script.id }.filter {
-            it == ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX ||
-                it == DisableSecureFlagScript.id
-        }
-        if (warnIds.isNotEmpty()) {
-            startWarnCountdown(selected, patchMode, warnIds)
-            return
-        }
-        proceedAfterWarn(selected, patchMode)
-    }
-
-    private fun proceedAfterWarn(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) {
-        val hasRedivision = selected.any { it.script.id == DexRedivisionScript.id }
-        if (hasRedivision) {
-            _limitInput.value = LimitInputUi(selected = selected, patchMode = patchMode, showing = true)
-            return
-        }
-
-        proceedToTagOrExecute(selected, patchMode)
-    }
-
-    /** Offline mode: dùng payload nhúng sẵn trong APK, chạy thẳng không hỏi tag GitHub. */
-    private fun proceedToTagOrExecute(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) {
-        val tagOwner = selected.firstOrNull {
-            it.script.id == ActionState.SCRIPT_ID_TOOLBOX_206 ||
-                it.script.id == ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX
-        }
-        if (tagOwner != null) {
-            val tag = KaoriosPayloadAssets.OFFLINE_TAG
-            when (tagOwner.script.id) {
-                ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.update(tag)
-                else -> Toolbox206Config.update(tag)
-            }
-            LogSink.detail("Actions", "offline payload tag · $tag for ${tagOwner.script.id}")
-        }
-        executeActions(selected, patchMode)
-    }
-
-    private fun startWarnCountdown(
-        selected: List<ActionsRegistry.Entry>,
-        patchMode: PatchMode,
-        ids: List<String>
-    ) {
-        warnJob?.cancel()
-        _warn.value = WarnUi(
-            selected = selected,
-            patchMode = patchMode,
-            scriptIds = ids,
-            remainingSec = 5,
-            showing = true
-        )
-        warnJob = viewModelScope.launch {
-            while (_warn.value.showing && _warn.value.remainingSec > 0) {
-                kotlinx.coroutines.delay(1000)
-                val cur = _warn.value
-                if (!cur.showing) return@launch
-                _warn.value = cur.copy(remainingSec = (cur.remainingSec - 1).coerceAtLeast(0))
-            }
-        }
-    }
-
-    fun cancelWarn() {
-        warnJob?.cancel()
-        _warn.value = WarnUi()
-    }
-
-    fun confirmWarnAndProceed() {
-        val snap = _warn.value
-        if (!snap.showing || snap.remainingSec > 0) return
-        warnJob?.cancel()
-        val selected = snap.selected
-        val patchMode = snap.patchMode
-        _warn.value = WarnUi()
-        proceedAfterWarn(selected, patchMode)
-    }
-
-    fun updatePendingLimit(limit: String) {
-        val filtered = limit.filter { it.isDigit() }
-        val limitInt = filtered.toIntOrNull()
-        val error = when {
-            limitInt == null && filtered.isNotEmpty() -> getApplication<Application>().getString(R.string.picker_error_limit_range)
-            limitInt != null && (limitInt < 20000 || limitInt > 64000) -> getApplication<Application>().getString(R.string.picker_error_limit_range)
-            else -> null
-        }
-        _limitInput.value = _limitInput.value.copy(limit = filtered, error = error)
-    }
-
-    fun cancelLimitInput() {
-        _limitInput.value = LimitInputUi()
-    }
-
-    fun confirmLimitAndRun() {
-        val snap = _limitInput.value
-        if (!snap.showing) return
-        val limitInt = snap.limit.toIntOrNull()
-        if (limitInt == null || limitInt < 20000 || limitInt > 64000) {
-            _limitInput.value = snap.copy(error = getApplication<Application>().getString(R.string.picker_error_limit_range))
-            return
-        }
-        val workDir = _state.value.workDir ?: return
-        DexRedivisionScript.saveRedivisionLimit(workDir, limitInt)
-        _limitInput.value = LimitInputUi()
-        proceedToTagOrExecute(snap.selected, snap.patchMode)
-    }
-
-    fun updatePendingTag(tag: String) {
-        _tagInput.value = _tagInput.value.copy(tag = tag, error = null)
-    }
-
-    fun cancelTagInput() {
-        _tagInput.value = TagInputUi()
-    }
-
-    /** Offline payload fallback if TagInputDialog is shown explicitly. */
-    fun confirmTagAndRun() = viewModelScope.launch {
-        val snap = _tagInput.value
-        if (!snap.showing || snap.validating) return@launch
-        val tag = snap.tag.trim().ifEmpty { KaoriosPayloadAssets.OFFLINE_TAG }
-        when (snap.scriptId) {
-            ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX -> UpdateKaoriosDexConfig.update(tag)
-            else -> Toolbox206Config.update(tag)
-        }
-        val selected = snap.selected
-        val patchMode = snap.patchMode
-        _tagInput.value = TagInputUi()
-        executeActions(selected, patchMode)
-    }
-
-    private fun executeActions(selected: List<ActionsRegistry.Entry>, patchMode: PatchMode) = viewModelScope.launch {
+    fun runAutoPatch(androidVersion: Int) = viewModelScope.launch {
         val workDir = _state.value.workDir ?: return@launch
         val roots = _state.value.roots.map { it.rootDecompDir }
         if (roots.isEmpty()) {
-            LogSink.w("Actions", "run scripts: no roots (workspace not ready)")
+            LogSink.w("AutoPatch", "runAutoPatch: no roots (workspace not ready)")
             return@launch
         }
-        val ordered = ActionsRegistry.sortForExecution(selected)
-        LogSink.section("Actions", "run ${ordered.size} script(s): ${ordered.joinToString { it.script.id }}")
+        val app = getApplication<Application>()
+        if (androidVersion !in AutoPatchPlan.SUPPORTED_ANDROID_VERSIONS) {
+            _actionState.value = ActionRunUi(
+                running = false,
+                androidVersion = androidVersion,
+                error = "Unsupported Android version: $androidVersion"
+            )
+            return@launch
+        }
+
         _actionState.value = ActionRunUi(
             running = true,
-            stage = getApplication<Application>().getString(R.string.progress_starting)
+            stage = app.getString(R.string.progress_starting),
+            androidVersion = androidVersion
         )
-        val runner = ActionRunner(getApplication(), workDir, roots, patchMode = patchMode)
-        val results = mutableListOf<ActionRunner.RunResult>()
-        for (entry in ordered) {
-            _actionState.value = _actionState.value.copy(
-                stage = getApplication<Application>().getString(
-                    R.string.progress_action_running_fmt,
-                    entry.script.id
-                )
-            )
-            val r = runner.run(entry.script) { stage ->
+        try {
+            val outcome = AutoPatchExecutor.run(
+                ctx = app,
+                workDir = workDir,
+                roots = roots,
+                androidVersion = androidVersion
+            ) { stage ->
                 _actionState.value = _actionState.value.copy(stage = stage)
             }
-            results.add(r)
-            if (!r.ok) {
-                LogSink.w("Actions", "stopped after FAIL · ${entry.script.id}")
-                break
+
+            val s = _state.value
+            val freshCache = mutableMapOf<String, List<Node>>()
+            val freshExpanded = s.roots.map { it.expandKey() }.toSet()
+            val edited = withContext(Dispatchers.IO) {
+                for (root in s.roots) {
+                    freshCache[root.expandKey()] = listChildren(root, s.virtualMerge)
+                }
+                roots.associate { it.absolutePath to DexEditedStore.read(it) }
             }
-        }
-        val s = _state.value
-        val freshCache = mutableMapOf<String, List<Node>>()
-        val freshExpanded = s.roots.map { it.expandKey() }.toSet()
-        val edited = withContext(Dispatchers.IO) {
-            for (root in s.roots) {
-                freshCache[root.expandKey()] = listChildren(root, s.virtualMerge)
-            }
-            roots.associate { it.absolutePath to DexEditedStore.read(it) }
-        }
-        _state.value = buildVisible(
-            s.copy(
-                expanded = freshExpanded,
-                childrenCache = freshCache,
-                editedValues = edited
+            _state.value = buildVisible(
+                s.copy(
+                    expanded = freshExpanded,
+                    childrenCache = freshCache,
+                    editedValues = edited
+                )
             )
-        )
-        _actionState.value = ActionRunUi(
-            running = false,
-            stage = getApplication<Application>().getString(R.string.progress_actions_done),
-            results = results
-        )
+            _actionState.value = ActionRunUi(
+                running = false,
+                stage = app.getString(R.string.progress_actions_done),
+                androidVersion = androidVersion,
+                results = outcome.results,
+                error = outcome.error
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            LogSink.e("AutoPatch", "Auto patch failed", t)
+            _actionState.value = ActionRunUi(
+                running = false,
+                androidVersion = androidVersion,
+                error = t.message ?: t.toString()
+            )
+        }
     }
 
     fun consumeActionResults() { _actionState.value = ActionRunUi() }

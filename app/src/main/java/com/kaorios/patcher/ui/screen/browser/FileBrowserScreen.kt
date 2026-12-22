@@ -1,5 +1,6 @@
 package com.kaorios.patcher.ui.screen.browser
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,8 +37,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
@@ -69,6 +68,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,17 +89,10 @@ import androidx.compose.ui.res.stringResource
 import com.kaorios.patcher.R
 import com.kaorios.patcher.data.log.LogPasteUploader
 import com.kaorios.patcher.data.settings.EditorPrefs
-import com.kaorios.patcher.domain.actions.ActionState
-import com.kaorios.patcher.domain.actions.ActionsRegistry
-import com.kaorios.patcher.domain.actions.PatchMode
-import com.kaorios.patcher.domain.actions.ScriptGroup
-import com.kaorios.patcher.domain.actions.scripts.DexRedivisionScript
-import com.kaorios.patcher.domain.actions.scripts.DisableSecureFlagScript
-import com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script
-import com.kaorios.patcher.domain.actions.scripts.RemoveHooksScript
-import com.kaorios.patcher.domain.actions.scripts.UpdateKaoriosDexScript
+import com.kaorios.patcher.domain.actions.AutoPatchPlan
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.domain.usecase.BuildUseCase
+import com.kaorios.patcher.ui.component.AndroidVersionSelector
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -126,7 +119,10 @@ fun FileBrowserScreen(
     var showExitConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showImportRootPicker by remember { mutableStateOf(false) }
-    var showScriptPicker by remember { mutableStateOf(false) }
+    var showAutoPatchDialog by remember { mutableStateOf(false) }
+    var selectedAndroidVersion by remember {
+        mutableIntStateOf(AutoPatchPlan.sdkIntToAndroidVersion(Build.VERSION.SDK_INT))
+    }
     var searchExpanded by remember { mutableStateOf(false) }
     var pendingQuery by remember { mutableStateOf("") }
     var importTargetRoot by remember { mutableStateOf<File?>(null) }
@@ -137,27 +133,24 @@ fun FileBrowserScreen(
     var pendingIncludeToolboxApk by remember { mutableStateOf(false) }
 
     val actionState by vm.actionState.collectAsStateWithLifecycle()
-    val tagInput by vm.tagInput.collectAsStateWithLifecycle()
-    val limitInput by vm.limitInput.collectAsStateWithLifecycle()
-    val warn by vm.warn.collectAsStateWithLifecycle()
-    LaunchedEffect(actionState.results) {
-        actionState.results.lastOrNull()?.let { last ->
-            if (!actionState.running) {
-                val msg = if (last.ok) {
-                    ctx.getString(
-                        R.string.actions_ok_fmt,
-                        actionState.results.count { it.ok },
-                        actionState.results.size
-                    )
-                } else {
-                    ctx.getString(
-                        R.string.actions_error_fmt,
-                        last.error ?: ctx.getString(R.string.browser_unknown_error)
-                    )
-                }
-                snackbar.showSnackbar(msg)
-                vm.consumeActionResults()
-            }
+    LaunchedEffect(actionState.results, actionState.error, actionState.running) {
+        if (actionState.running) return@LaunchedEffect
+        val err = actionState.error
+        if (err != null) {
+            snackbar.showSnackbar(ctx.getString(R.string.actions_error_fmt, err))
+            vm.consumeActionResults()
+        } else if (actionState.results.isNotEmpty()) {
+            val okCount = actionState.results.count { it.ok }
+            val ver = actionState.androidVersion ?: AutoPatchPlan.sdkIntToAndroidVersion(Build.VERSION.SDK_INT)
+            snackbar.showSnackbar(
+                ctx.getString(
+                    R.string.auto_patch_done_fmt,
+                    ver,
+                    okCount,
+                    actionState.results.size
+                )
+            )
+            vm.consumeActionResults()
         }
     }
 
@@ -348,7 +341,8 @@ fun FileBrowserScreen(
                 onExport = {
                     exportPicker.launch("merged_${System.currentTimeMillis()}.dex")
                 },
-                onActions = { showScriptPicker = true },
+                onActions = { showAutoPatchDialog = true },
+                showActions = state.mode == WorkMode.KAORIOS_PATCHER,
                 actionsRunning = actionState.running
             )
 
@@ -559,51 +553,24 @@ fun FileBrowserScreen(
         )
     }
 
-    if (showScriptPicker) {
-        ScriptPickerDialog(
-            onDismiss = { showScriptPicker = false },
-            onRun = { selected, mode ->
-                showScriptPicker = false
-                vm.requestRunActions(selected, mode)
+    if (showAutoPatchDialog) {
+        AutoPatchDialog(
+            selectedVersion = selectedAndroidVersion,
+            detectedVersion = AutoPatchPlan.sdkIntToAndroidVersion(Build.VERSION.SDK_INT),
+            detectedSdkInt = Build.VERSION.SDK_INT,
+            onSelectVersion = { selectedAndroidVersion = it },
+            onDismiss = { showAutoPatchDialog = false },
+            onConfirm = {
+                showAutoPatchDialog = false
+                vm.runAutoPatch(selectedAndroidVersion)
             }
-        )
-    }
-
-    if (tagInput.showing) {
-        TagInputDialog(
-            scriptName = tagInput.scriptName,
-            tag = tagInput.tag,
-            validating = tagInput.validating,
-            error = tagInput.error,
-            onTagChange = vm::updatePendingTag,
-            onConfirm = { vm.confirmTagAndRun() },
-            onDismiss = { vm.cancelTagInput() }
-        )
-    }
-
-    if (limitInput.showing) {
-        LimitInputDialog(
-            limit = limitInput.limit,
-            error = limitInput.error,
-            onLimitChange = vm::updatePendingLimit,
-            onConfirm = { vm.confirmLimitAndRun() },
-            onDismiss = { vm.cancelLimitInput() }
-        )
-    }
-
-    if (warn.showing) {
-        ScriptWarnDialog(
-            scriptIds = warn.scriptIds,
-            remainingSec = warn.remainingSec,
-            onConfirm = { vm.confirmWarnAndProceed() },
-            onDismiss = { vm.cancelWarn() }
         )
     }
 
     if (actionState.running) {
         AlertDialog(
             onDismissRequest = { },
-            title = { Text(stringResource(R.string.browser_actions_progress_title)) },
+            title = { Text(stringResource(R.string.auto_patch_progress_title)) },
             text = {
                 Column {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -657,6 +624,7 @@ private fun BrowserToolbar(
     onDelete: () -> Unit,
     onExport: () -> Unit,
     onActions: () -> Unit,
+    showActions: Boolean,
     actionsRunning: Boolean
 ) {
     val hasSelection = selectionCount > 0
@@ -694,13 +662,15 @@ private fun BrowserToolbar(
                     else MaterialTheme.colorScheme.outline
                 )
             }
-            IconButton(onClick = onActions, enabled = !actionsRunning) {
-                Icon(
-                    Icons.Filled.AutoFixHigh,
-                    contentDescription = stringResource(R.string.cd_actions),
-                    tint = if (actionsRunning) MaterialTheme.colorScheme.outline
-                    else MaterialTheme.colorScheme.primary
-                )
+            if (showActions) {
+                IconButton(onClick = onActions, enabled = !actionsRunning) {
+                    Icon(
+                        Icons.Filled.AutoFixHigh,
+                        contentDescription = stringResource(R.string.cd_actions),
+                        tint = if (actionsRunning) MaterialTheme.colorScheme.outline
+                        else MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
             if (hasSelection) {
@@ -1012,347 +982,36 @@ private fun DexMarkDialog(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ScriptPickerDialog(
+private fun AutoPatchDialog(
+    selectedVersion: Int,
+    detectedVersion: Int,
+    detectedSdkInt: Int,
+    onSelectVersion: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onRun: (List<ActionsRegistry.Entry>, PatchMode) -> Unit
-) {
-    val all = remember { ActionsRegistry.all }
-    val selected = remember {
-        androidx.compose.runtime.mutableStateMapOf<String, Boolean>().apply {
-            all.forEach { put(it.script.id, false) }
-        }
-    }
-    val patchMode = PatchMode.ALL
-    var showMoreOptions by remember { mutableStateOf(false) }
-    val coreIds = remember {
-        setOf(
-            KaoriosToolbox206Script.id,
-            UpdateKaoriosDexScript.id,
-            RemoveHooksScript.id,
-            DisableSecureFlagScript.id,
-            DexRedivisionScript.id
-        )
-    }
-    // Mutual exclusion: TOOLBOX trong group TOOLBOX, UPDATE trong group UPDATE.
-    // Ngoài ra TOOLBOX và UPDATE loại trừ lẫn nhau (cả 2 cùng import dex sẽ xung đột).
-    fun toggle(entry: ActionsRegistry.Entry) {
-        val id = entry.script.id
-        val newVal = !(selected[id] == true)
-        if (newVal) {
-            when (entry.group) {
-                ScriptGroup.TOOLBOX -> {
-                    all.filter { it.group == ScriptGroup.TOOLBOX || it.group == ScriptGroup.UPDATE }
-                        .forEach { selected[it.script.id] = false }
-                }
-                ScriptGroup.UPDATE -> {
-                    all.filter { it.group == ScriptGroup.TOOLBOX || it.group == ScriptGroup.UPDATE }
-                        .forEach { selected[it.script.id] = false }
-                }
-                else -> Unit
-            }
-        }
-        selected[id] = newVal
-    }
-
-    // Script chỉ có op BUILD (Remove Build Flag) không chạy được ở mode 1.
-    fun runsInMode(entry: ActionsRegistry.Entry) =
-        entry.script.operations.isEmpty() || entry.script.operations.any { patchMode.includes(it.patchMode) }
-    val visible = all.filter(::runsInMode)
-    val primaryVisible = visible.filter { it.script.id in coreIds }
-    val extraVisible = visible.filter { it.script.id !in coreIds }
-    val extraSelectedCount = extraVisible.count { selected[it.script.id] == true }
-    val chosen = all.filter { selected[it.script.id] == true && runsInMode(it) }
-    val zeroOpAllowed = setOf(DexRedivisionScript.id, UpdateKaoriosDexScript.id)
-    val hasEmpty = chosen.any { it.script.operations.isEmpty() && it.script.id !in zeroOpAllowed }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.browser_script_picker_title)) },
-        text = {
-            Column(Modifier.heightIn(min = 200.dp, max = 480.dp)) {
-                LazyColumn(Modifier.fillMaxSize()) {
-                    items(primaryVisible, key = { it.script.id }) { entry ->
-                        ScriptOptionRow(
-                            entry = entry,
-                            checked = selected[entry.script.id] == true,
-                            onToggle = { toggle(entry) }
-                        )
-                    }
-                    if (extraVisible.isNotEmpty()) {
-                        item(key = "__more_toggle__") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .combinedClickable(
-                                        onClick = { showMoreOptions = !showMoreOptions },
-                                        onLongClick = {}
-                                    )
-                                    .padding(vertical = 8.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    if (showMoreOptions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.size(8.dp))
-                                Text(
-                                    text = if (extraSelectedCount > 0) {
-                                        stringResource(R.string.browser_script_more_selected_fmt, extraSelectedCount)
-                                    } else {
-                                        stringResource(R.string.browser_script_more_fmt, extraVisible.size)
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                        if (showMoreOptions) {
-                            items(extraVisible, key = { it.script.id }) { entry ->
-                                ScriptOptionRow(
-                                    entry = entry,
-                                    checked = selected[entry.script.id] == true,
-                                    onToggle = { toggle(entry) }
-                                )
-                            }
-                        }
-                    }
-                }
-                if (hasEmpty) {
-                    Spacer(Modifier.size(6.dp))
-                    Text(
-                        stringResource(R.string.browser_script_experimental_warn),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onRun(chosen, patchMode) },
-                enabled = chosen.isNotEmpty() && !hasEmpty
-            ) { Text(stringResource(R.string.browser_script_run_fmt, chosen.size)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
-        }
-    )
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ScriptOptionRow(
-    entry: ActionsRegistry.Entry,
-    checked: Boolean,
-    onToggle: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onToggle, onLongClick = {})
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Checkbox(checked = checked, onCheckedChange = { onToggle() })
-        Spacer(Modifier.size(4.dp))
-        Text(
-            text = entry.script.displayName,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-            modifier = Modifier.weight(1f)
-        )
-    }
-}
-
-@Composable
-private fun TagInputDialog(
-    scriptName: String,
-    tag: String,
-    validating: Boolean,
-    error: String?,
-    onTagChange: (String) -> Unit,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!validating) onDismiss() },
-        title = {
-            Text(
-                if (scriptName.isBlank()) {
-                    stringResource(R.string.browser_tag_dialog_title)
-                } else {
-                    stringResource(R.string.browser_tag_title_fmt, scriptName)
-                }
-            )
-        },
-        text = {
-            Column {
-                Text(
-                    stringResource(R.string.browser_tag_dialog_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(4.dp))
-                Text(
-                    stringResource(R.string.browser_tag_dialog_extended_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.size(10.dp))
-                OutlinedTextField(
-                    value = tag,
-                    onValueChange = onTagChange,
-                    singleLine = true,
-                    enabled = !validating,
-                    placeholder = { Text(stringResource(R.string.browser_tag_dialog_placeholder)) },
-                    isError = error != null,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.size(6.dp))
-                if (validating) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        LinearProgressIndicator(Modifier.weight(1f).height(4.dp))
-                        Spacer(Modifier.size(8.dp))
-                        Text(stringResource(R.string.browser_tag_dialog_validating), style = MaterialTheme.typography.labelSmall)
-                    }
-                } else if (error != null) {
-                    Text(
-                        error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else {
-                    Text(
-                        stringResource(R.string.browser_tag_dialog_hint_ok),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm, enabled = !validating && tag.isNotBlank()) {
-                Text(stringResource(R.string.browser_tag_dialog_accept))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !validating) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun LimitInputDialog(
-    limit: String,
-    error: String?,
-    onLimitChange: (String) -> Unit,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onConfirm: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.picker_limit_dialog_title)) },
+        title = { Text(stringResource(R.string.auto_patch_dialog_title)) },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    stringResource(R.string.picker_limit_dialog_body),
+                    stringResource(R.string.auto_patch_dialog_body),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.size(10.dp))
-                OutlinedTextField(
-                    value = limit,
-                    onValueChange = onLimitChange,
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.picker_limit_label)) },
-                    placeholder = { Text("64000") },
-                    supportingText = {
-                        Text(
-                            stringResource(R.string.picker_limit_dialog_hint),
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    },
-                    isError = error != null,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                AndroidVersionSelector(
+                    selectedVersion = selectedVersion,
+                    detectedVersion = detectedVersion,
+                    detectedSdkInt = detectedSdkInt,
+                    onSelect = onSelectVersion
                 )
-                if (error != null) {
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = error == null && limit.isNotBlank()) {
-                Text(stringResource(R.string.action_continue))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@Composable
-private fun ScriptWarnDialog(
-    scriptIds: List<String>,
-    remainingSec: Int,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                stringResource(R.string.browser_script_warn_title),
-                color = MaterialTheme.colorScheme.error,
-                fontWeight = FontWeight.SemiBold
-            )
-        },
-        text = {
-            Column {
-                scriptIds.forEach { id ->
-                    val msg = when (id) {
-                        ActionState.SCRIPT_ID_UPDATE_KAORIOS_DEX ->
-                            stringResource(R.string.browser_script_warn_update_kaorios_dex)
-                        DisableSecureFlagScript.id ->
-                            stringResource(R.string.browser_script_warn_disable_secure_flag)
-                        else -> id
-                    }
-                    Text(
-                        msg,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm, enabled = remainingSec <= 0) {
-                Text(
-                    if (remainingSec > 0) {
-                        stringResource(R.string.browser_script_warn_continue_countdown_fmt, remainingSec)
-                    } else {
-                        stringResource(R.string.browser_script_warn_continue)
-                    },
-                    color = if (remainingSec <= 0) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.outline
-                )
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.auto_patch_dialog_confirm))
             }
         },
         dismissButton = {

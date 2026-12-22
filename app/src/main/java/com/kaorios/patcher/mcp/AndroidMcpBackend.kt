@@ -10,6 +10,7 @@ import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.actions.ActionRunner
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.domain.actions.ActionsRegistry
+import com.kaorios.patcher.domain.actions.AutoPatchPlan
 import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
 import com.kaorios.patcher.domain.actions.PatchMode
 import com.kaorios.patcher.domain.actions.Toolbox206Config
@@ -48,37 +49,16 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
     private var activeWorkDir: File? = null
 
     internal companion object {
-        internal val CONFLICT_MARKERS = listOf(
-            "NTHooks", "ntmanager/NTHooks", "Landroid/security/ntmanager/",
-            "KaoriosHook", "KaoriosHooks", "Landroid/security/kaorios/",
-            "com/android/internal/util/kaorios", "KaoriProps", "KaoriKeybox",
-            "KaoriFeatureOverrides"
-        )
+        internal val CONFLICT_MARKERS: List<String> = AutoPatchPlan.CONFLICT_MARKERS
 
-        internal fun normalizeAndroidVersionToSdk(versionOrSdk: Int): Int = when {
-            versionOrSdk == 12 -> 31
-            versionOrSdk in 13..27 -> versionOrSdk + 20
-            versionOrSdk >= 28 -> versionOrSdk
-            else -> throw IllegalArgumentException(
-                "Unsupported androidVersion '$versionOrSdk'. Pass Android version 12..17 or SDK_INT >= 28."
-            )
-        }
+        internal fun normalizeAndroidVersionToSdk(versionOrSdk: Int): Int =
+            AutoPatchPlan.normalizeAndroidVersionToSdk(versionOrSdk)
 
-        internal fun autoScriptsFor(sdkInt: Int, hasConflicts: Boolean): List<String> {
-            val scripts = mutableListOf<String>()
-            if (hasConflicts) scripts += "remove_hooks"
-            if (sdkInt >= 35) scripts += "remove_invoke_custom" // A15+ R8 invoke-custom
-            if (sdkInt >= 37) scripts += "remove_build_flag"    // A17 Build$VERSION flags
-            scripts += "dex_redivision"
-            scripts += "kaoriostoolbox_206"
-            scripts += "hide_dev_options"
-            scripts += "hide_app"
-            scripts += "spoof_installed_source"
-            return scripts
-        }
+        internal fun autoScriptsFor(sdkInt: Int, hasConflicts: Boolean): List<String> =
+            AutoPatchPlan.autoScriptsFor(sdkInt, hasConflicts)
 
         internal fun autoPatchModeFor(sdkInt: Int): String =
-            if (sdkInt >= 37) "ALL" else "ORIGINAL"
+            AutoPatchPlan.autoPatchModeFor(sdkInt).name
 
         internal fun isJsonOk(rawJson: String): Boolean = runCatching {
             Json.parseToJsonElement(rawJson).jsonObject["ok"]?.jsonPrimitive?.booleanOrNull == true
@@ -788,32 +768,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
 
     private suspend fun scanConflicts(workDir: File): List<String> =
         withContext(Dispatchers.IO) {
-            val hits = linkedSetOf<String>()
-            val roots = findDecompRoots(workDir)
-            for (root in roots) {
-                val seq = root.walkTopDown()
-                    .filter { it.isFile && it.name.endsWith(".smali", ignoreCase = true) }
-                for (file in seq) {
-                    val rel = file.invariantSeparatorsPath
-                    if (rel.contains("/com/android/internal/util/kaorios/", ignoreCase = true)) {
-                        hits += "com/android/internal/util/kaorios"
-                    }
-                    if (rel.contains("/android/security/kaorios/", ignoreCase = true)) {
-                        hits += "Landroid/security/kaorios/"
-                    }
-                    val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
-                    for (line in lines) {
-                        val t = line.trimStart()
-                        if (!t.startsWith("invoke-")) continue
-                        for (marker in CONFLICT_MARKERS) {
-                            if (marker !in hits && line.contains(marker, ignoreCase = true)) {
-                                hits += marker
-                            }
-                        }
-                    }
-                }
-            }
-            hits.toList()
+            AutoPatchPlan.scanConflicts(findDecompRoots(workDir))
         }
 
     override suspend fun autoPatch(
@@ -833,9 +788,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
         val conflicts = scanConflicts(prep.first)
         LogSink.i("AutoPatch", "── auto: conflicts=${conflicts.size} ${conflicts.joinToString()} ──")
 
-        // 3. Derive script plan; resolve conflicts
-        val mode = autoPatchModeFor(sdk)
-        var scripts = autoScriptsFor(sdk, conflicts.isNotEmpty())
+        // 3. Optional redivision limit override
         if (redivisionLimit != null) {
             require(redivisionLimit in 20000..64000) {
                 "redivisionLimit must be between 20000 and 64000"
@@ -844,14 +797,20 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
         }
 
         // 4. Run with fail-fast; retry once with remove_hooks forced in if it was not already run.
-        var runReport = runActionsLocked(prep.first, scripts, mode, null)
-        var runOk = isJsonOk(runReport)
-        if (!runOk && !scripts.contains("remove_hooks")) {
-            LogSink.i("AutoPatch", "── auto: run failed, retrying once with remove_hooks prepended ──")
-            scripts = listOf("remove_hooks") + scripts
-            runReport = runActionsLocked(prep.first, scripts, mode, null)
-            runOk = isJsonOk(runReport)
+        val retryOutcome = AutoPatchPlan.runWithConflictRetry(
+            sdkInt = sdk,
+            hasConflicts = conflicts.isNotEmpty(),
+            onRetry = {
+                LogSink.i("AutoPatch", "── auto: run failed, retrying once with remove_hooks prepended ──")
+            }
+        ) { batchScripts, batchMode ->
+            val report = runActionsLocked(prep.first, batchScripts, batchMode.name, null)
+            AutoPatchPlan.BatchOutcome(ok = isJsonOk(report), payload = report)
         }
+        val mode = retryOutcome.patchMode.name
+        val scripts = retryOutcome.scripts
+        val runReport = retryOutcome.payload
+        val runOk = retryOutcome.ok
 
         // 5. Fail closed: never package stock or half-patched jars into a module zip.
         if (!shouldBuildAfterAutoRun(runOk)) {
