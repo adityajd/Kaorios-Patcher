@@ -283,17 +283,36 @@ object KeystorePatch {
                 "[ \\t]*(?<ret>return-object\\s+\\k<array>)"
         )
         val matches = pattern.findAll(normalizedBody).toList()
-        require(matches.isNotEmpty()) {
-            if ("projectryu\$stock\$engineGetCertificateChain" in content) {
-                "engineGetCertificateChain: ProjectRYU wrapper detected — run 'Remove Aosp/Custom rom Hooks' first"
-            } else {
-                "engineGetCertificateChain: leaf-array return not found"
-            }
-        }
-
         val returns = Regex("(?m)^[ \\t]*return-object[ \\t]+([vp]\\d+)[ \\t]*(?:#[^\\r\\n]*)?[ \\t\\r]*$")
             .findAll(normalizedBody)
             .map { it.groupValues[1] }.toList()
+
+        // Coexist mode for custom ROM trampolines (e.g., ProjectRYU): keep the existing hook
+        // and stock delegation untouched, and chain KaoriosHook right before returning.
+        if (matches.isEmpty()) {
+            val ryuTarget = "Landroid/security/keystore2/AndroidKeyStoreSpi;->projectryu\$stock\$engineGetCertificateChain" +
+                "(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
+            val trampolinePattern = Regex(
+                "invoke-direct(?:/range)?\\s*\\{[^}]*\\}\\s*,\\s*" +
+                    Regex.escape(ryuTarget) +
+                    debugGap + "move-result-object\\s+(?<array>[vp]\\d+)" +
+                    debugGap + "(?<ret>return-object\\s+\\k<array>)"
+            )
+            val trampolineMatches = trampolinePattern.findAll(normalizedBody).toList()
+            require(trampolineMatches.size == 1 && returns.size == 1) {
+                "engineGetCertificateChain: leaf-array return not found"
+            }
+            val tm = trampolineMatches[0]
+            val array = tm.groups["array"]!!.value
+            require(physical(array) <= 15) {
+                "engineGetCertificateChain: chain register exceeds non-range invoke limit"
+            }
+            val inject = "invoke-static {p0, p1, $array}, $CHAIN_THREE_ARG$nl    move-result-object $array$nl    "
+            val retStart = tm.groups["ret"]!!.range.first
+            val newBody = normalizedBody.substring(0, retStart) + inject + normalizedBody.substring(retStart)
+            return content.substring(0, start) + newBody + content.substring(end) to true
+        }
+
         if (returns.size == 3 && matches.size == 1) {
             val nullReg = returns[0]
             val arrayReg = matches[0].groups["array"]!!.value
@@ -393,6 +412,7 @@ object KeystorePatch {
             "AndroidKeyStoreSpi: legacy one-argument chain hook must be updated"
         }
 
+        val debugGap = "(?:\\s*\\.(?:line|local|end local|restart local)[^\\r\\n]*\\r?\\n|\\s*\\r?\\n)*\\s*"
         val pairs = Regex(
             "aput-object\\s+[vp]\\d+,\\s*(?<array>[vp]\\d+),\\s*[vp]\\d+" +
                 "(?:\\s*\\.(?:line|local|end local|restart local)[^\\n]*\\n|\\s*\\n)*\\s*" +
@@ -404,10 +424,23 @@ object KeystorePatch {
                 "return-object\\s+\\k<array>"
         ).findAll(body).toList()
 
-        require(pairs.size == hookCount) {
+        val ryuTarget = "Landroid/security/keystore2/AndroidKeyStoreSpi;->projectryu\$stock\$engineGetCertificateChain" +
+            "(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
+        val trampolinePairs = Regex(
+            "invoke-direct(?:/range)?\\s*\\{[^}]*\\}\\s*,\\s*" +
+                Regex.escape(ryuTarget) +
+                debugGap + "move-result-object\\s+(?<array>[vp]\\d+)" +
+                debugGap + "invoke-static\\s*\\{p0, p1, \\k<array>\\},\\s*" +
+                Regex.escape(CHAIN_THREE_ARG) +
+                debugGap + "move-result-object\\s+\\k<array>" +
+                debugGap + "return-object\\s+\\k<array>"
+        ).findAll(body).toList()
+
+        val matchedCoexist = pairs.isEmpty() && trampolinePairs.size == 1 && hookCount == 1 && returnCount == 1
+        require(pairs.size == hookCount || matchedCoexist) {
             "AndroidKeyStoreSpi: dataflow mismatch; hook must directly dominate its return"
         }
-        if (returnCount == 3) {
+        if (returnCount == 3 && !matchedCoexist) {
             val nullReg = returns[0]
             require(returns == listOf(nullReg, pairs[0].groups["array"]!!.value, nullReg)) {
                 "AndroidKeyStoreSpi: unsupported null-return layout"

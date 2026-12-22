@@ -7,7 +7,6 @@ import com.kaorios.patcher.domain.actions.ActionScript
 import com.kaorios.patcher.domain.actions.ClassesCleanup
 import com.kaorios.patcher.domain.actions.ScriptOp
 import com.kaorios.patcher.domain.actions.SmaliEngine
-import com.kaorios.patcher.domain.actions.smali.ProjectRyuRemover
 import com.kaorios.patcher.util.FileIo
 import java.io.File
 
@@ -207,14 +206,6 @@ object RemoveHooksScript : ActionScript {
         progress("Removed $totalDeleted forbidden folder(s)")
         if (totalDeleted > 0) {
             LogSink.detail("RemoveHooks", "removed $totalDeleted forbidden folder(s)")
-        }
-
-        progress("Removing ProjectRYU wrappers/hooks…")
-        val ryu = ProjectRyuRemover.cleanupRoots(roots) { msg ->
-            LogSink.detail("RemoveHooks", msg)
-        }
-        if (ryu.modifiedFiles > 0 || ryu.deletedItems > 0) {
-            progress("ProjectRYU: unwrapped ${ryu.unwrappedMethods} method(s), removed ${ryu.strippedCalls} call(s), deleted ${ryu.deletedItems} item(s)")
         }
 
         progress("Pruning empty classesN folders…")

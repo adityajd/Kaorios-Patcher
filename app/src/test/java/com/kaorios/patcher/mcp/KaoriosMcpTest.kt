@@ -386,7 +386,8 @@ class KaoriosMcpTest {
 
         assertTrue(AndroidMcpBackend.CONFLICT_MARKERS.contains("com/android/internal/util/kaorios"))
         assertFalse(AndroidMcpBackend.CONFLICT_MARKERS.contains("com.android.internal.util.kaorios"))
-        assertTrue(AndroidMcpBackend.CONFLICT_MARKERS.contains("ProjectRYUHook"))
-        assertTrue(AndroidMcpBackend.CONFLICT_MARKERS.contains("projectryu\$stock\$"))
+        assertFalse(AndroidMcpBackend.CONFLICT_MARKERS.contains("ProjectRYUHook"))
+        assertFalse(AndroidMcpBackend.CONFLICT_MARKERS.contains("projectryu\$stock\$"))
+        assertFalse(AndroidMcpBackend.CONFLICT_MARKERS.contains("com/projectryu/"))
     }
 }
