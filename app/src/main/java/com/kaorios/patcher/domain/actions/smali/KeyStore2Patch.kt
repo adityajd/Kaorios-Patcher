@@ -24,8 +24,12 @@ object KeyStore2Patch {
         "getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;"
     private const val DEL_SIG = "deleteKey(Landroid/system/keystore2/KeyDescriptor;)V"
 
+    private const val GET_SEC_LEVEL_SIG =
+        "getSecurityLevel(I)Landroid/security/KeyStoreSecurityLevel;"
+    private const val KSL_INIT_SIG = "$KSL_CLASS_DESC-><init>"
+
     private val LAMBDA_RE = Regex(
-        "(?ms)^(\\.method[^\\r\\n]*lambda\\\$getSecurityLevel[^\\r\\n]*\\)Landroid/security/KeyStoreSecurityLevel;[ \\t\\r]*\\r?\\n.*?^[ \\t]*\\.end method[ \\t\\r]*)"
+        "(?ms)^(\\.method[^\\r\\n]*(?:lambda\\\$getSecurityLevel|getSecurityLevel\\\$lambda)[^\\r\\n]*\\)Landroid/security/KeyStoreSecurityLevel;[ \\t\\r]*\\r?\\n.*?^[ \\t]*\\.end method[ \\t\\r]*)"
     )
 
     fun patch(content: String, update: Boolean = false): Pair<String, Boolean> {
@@ -75,9 +79,17 @@ object KeyStore2Patch {
             }
         }
 
-        val lam = LAMBDA_RE.find(text)
-        if (lam != null) {
-            val lbody = lam.groupValues[1].replace(Regex("[ \\t]*\\.end method[ \\t\\r]*$"), "")
+        val secLevelSpan = LAMBDA_RE.find(text)?.let { m ->
+            val endTok = m.groupValues[1].replace(Regex("[ \\t]*\\.end method[ \\t\\r]*$"), "")
+            Triple(m.range.first, m.range.last + 1, endTok)
+        } ?: SmaliOps.findMethodSpanBySig(text, GET_SEC_LEVEL_SIG)?.takeIf {
+            "KeyStoreSecurityLevel;-><init>" in it.body
+        }?.let { sp ->
+            Triple(sp.start, sp.end, sp.body)
+        }
+
+        if (secLevelSpan != null) {
+            val (lStart, lEnd, lbody) = secLevelSpan
             val headerLine = lbody.lineSequence().first()
             val (ptypes, secSlot) = SmaliOps.parseMethodParamTypes(headerLine)
             if (secSlot != null &&
@@ -105,8 +117,8 @@ object KeyStore2Patch {
                         "${indent}invoke-virtual/range {v$lscratch .. v${lscratch + 1}}, $KSL_CLASS_DESC->setSecurityLevelInt(I)V$lineNl" +
                         "${indent}$nullLbl$lineNl"
                 }
-                text = text.substring(0, lam.range.first) + patchedL + ".end method" +
-                    text.substring(lam.range.last + 1)
+                text = text.substring(0, lStart) + patchedL + ".end method" +
+                    text.substring(lEnd)
                 changed = true
             }
         }
@@ -131,22 +143,29 @@ object KeyStore2Patch {
                 "KeyStore2: deleteKey missing deleteKeyIfVirtual hook"
             }
         }
-        val lam = LAMBDA_RE.find(content)
-        if (lam != null && "KeyStoreSecurityLevel;-><init>" in lam.groupValues[1]) {
-            val ltext = lam.groupValues[1]
-            val headerLine = ltext.lineSequence().first()
+        val secLevelText = LAMBDA_RE.find(content)?.groupValues?.get(1)
+            ?.takeIf { "KeyStoreSecurityLevel;-><init>" in it }
+            ?: SmaliOps.findMethodSpanBySig(content, GET_SEC_LEVEL_SIG)?.body
+                ?.takeIf { "KeyStoreSecurityLevel;-><init>" in it }
+        if (secLevelText != null) {
+            val headerLine = secLevelText.lineSequence().first()
             val (_, secSlot) = SmaliOps.parseMethodParamTypes(headerLine)
             if (secSlot != null) {
-                val lRetCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(ltext).count()
-                val setSecCnt = ltext.split("setSecurityLevelInt(I)V").size - 1
+                val lRetCnt = Regex("(?m)^[ \\t]*return-object\\b").findAll(secLevelText).count()
+                val setSecCnt = secLevelText.split("setSecurityLevelInt(I)V").size - 1
                 require(lRetCnt >= 1 && setSecCnt == lRetCnt) {
-                    "KeyStore2: lambda\$getSecurityLevel missing setSecurityLevelInt(I)V call on all returns ($setSecCnt/$lRetCnt)"
+                    "KeyStore2: securityLevel factory missing setSecurityLevelInt(I)V call on all returns ($setSecCnt/$lRetCnt)"
                 }
                 val labels = Regex("(?m)^[ \\t]*(:[A-Za-z0-9_$]+)[ \\t\\r]*$")
-                    .findAll(ltext).map { it.groupValues[1] }.toList()
+                    .findAll(secLevelText).map { it.groupValues[1] }.toList()
                 require(labels.size == labels.toSet().size) {
-                    "KeyStore2: lambda\$getSecurityLevel contains duplicate labels"
+                    "KeyStore2: securityLevel factory contains duplicate labels"
                 }
+            }
+        } else {
+            val codeOnly = content.lineSequence().joinToString("\n") { SmaliOps.stripData(it) }
+            require(KSL_INIT_SIG !in codeOnly || "setSecurityLevelInt(I)V" in codeOnly) {
+                "KeyStore2: constructs KeyStoreSecurityLevel without wiring setSecurityLevelInt(I)V (unsupported getSecurityLevel/lambda layout)"
             }
         }
     }

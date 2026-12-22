@@ -1006,4 +1006,149 @@ class OfflinePatcherAndA17HooksTest {
         assertTrue(text.contains("rm -rf /data/misc/apexdata/com.android.art/dalvik-cache/arm64/system@framework@* /data/misc/apexdata/com.android.art/dalvik-cache/arm64/system_ext@framework@*"))
         assertTrue(text.contains("rm -rf /data/misc/apexdata/com.android.art/dalvik-cache/arm/system@framework@* /data/misc/apexdata/com.android.art/dalvik-cache/arm/system_ext@framework@*"))
     }
+
+    @Test
+    fun removeHooksAllOptionalAndKeyStore2HandlesAlternateFactoryAndRejectsUnwiredInit() {
+        assertTrue(
+            "All RemoveHooksScript cleanup ops must be optional so missing legacy methods do not abort patching",
+            com.kaorios.patcher.domain.actions.scripts.RemoveHooksScript.operations.all { it.optional }
+        )
+
+        val directFactory = """
+            .class public Landroid/security/KeyStore2;
+            .super Ljava/lang/Object;
+
+            .method public getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;
+                .locals 1
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+
+            .method public getSecurityLevel(I)Landroid/security/KeyStoreSecurityLevel;
+                .locals 1
+                new-instance v0, Landroid/security/KeyStoreSecurityLevel;
+                invoke-direct {v0}, Landroid/security/KeyStoreSecurityLevel;-><init>()V
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+        val (directPatched, directChanged) = KeyStore2Patch.patch(directFactory)
+        assertTrue(directChanged)
+        assertTrue(directPatched.contains("setSecurityLevelInt(I)V"))
+        KeyStore2Patch.verify(directPatched)
+
+        val kotlinLambda = """
+            .class public Landroid/security/KeyStore2;
+            .super Ljava/lang/Object;
+
+            .method public getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;
+                .locals 1
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+
+            .method private static final getSecurityLevel${'$'}lambda${'$'}0(I)Landroid/security/KeyStoreSecurityLevel;
+                .locals 1
+                new-instance v0, Landroid/security/KeyStoreSecurityLevel;
+                invoke-direct {v0}, Landroid/security/KeyStoreSecurityLevel;-><init>()V
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+        val (lamPatched, lamChanged) = KeyStore2Patch.patch(kotlinLambda)
+        assertTrue(lamChanged)
+        assertTrue(lamPatched.contains("setSecurityLevelInt(I)V"))
+        KeyStore2Patch.verify(lamPatched)
+
+        val unwiredHelper = """
+            .class public Landroid/security/KeyStore2;
+            .super Ljava/lang/Object;
+
+            .method public getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;
+                .locals 1
+                const/4 v0, 0x0
+                return-object v0
+            .end method
+
+            .method private makeLevel()Landroid/security/KeyStoreSecurityLevel;
+                .locals 1
+                new-instance v0, Landroid/security/KeyStoreSecurityLevel;
+                invoke-direct {v0}, Landroid/security/KeyStoreSecurityLevel;-><init>()V
+                return-object v0
+            .end method
+        """.trimIndent() + "\n"
+        val unwiredErr = runCatching { KeyStore2Patch.patch(unwiredHelper) }.exceptionOrNull()
+        assertTrue("Expected failure when KeyStoreSecurityLevel.<init> is unwired", unwiredErr is IllegalArgumentException)
+    }
+
+    @Test
+    fun buildUseCaseRejectsUnpatchedFrameworkJarForModule() {
+        val stockInfo = com.kaorios.patcher.data.jar.JarDiagnostics.JarInspection(
+            label = "framework output",
+            fileName = "framework.jar",
+            sizeBytes = 100L,
+            sha256 = "abc",
+            totalEntries = 1,
+            dexEntries = listOf(
+                com.kaorios.patcher.data.jar.JarDiagnostics.DexEntryReport(
+                    name = "classes.dex",
+                    method = 0,
+                    size = 100L,
+                    dataOffset = 48L,
+                    mod4 = 0,
+                    dexVersion = "039",
+                    classCount = 1,
+                    methodCount = 1,
+                    fieldCount = 1,
+                    markers = emptyList()
+                )
+            ),
+            soEntries = emptyList(),
+            otherEntries = emptyList()
+        )
+        val missingDir = File(tmp.root, "absent_fw_dex")
+        val noMarkerErr = runCatching {
+            BuildUseCase.validateKaoriosModuleFrameworkJar(stockInfo, missingDir)
+        }.exceptionOrNull()
+        assertTrue(noMarkerErr is IllegalArgumentException)
+
+        val brokenZipInfo = stockInfo.copy(zipError = "corrupt zip")
+        val zipErr = runCatching {
+            BuildUseCase.validateKaoriosModuleFrameworkJar(brokenZipInfo, missingDir)
+        }.exceptionOrNull()
+        assertTrue(zipErr is IllegalArgumentException)
+
+        val patchedInfo = stockInfo.copy(
+            dexEntries = listOf(stockInfo.dexEntries.first().copy(markers = listOf("KaoriosHook")))
+        )
+        BuildUseCase.validateKaoriosModuleFrameworkJar(patchedInfo, missingDir)
+    }
+
+    @Test
+    fun verifyStagedAndPayloadRejectsIncompleteFrameworkOrPayload() {
+        val staged = tmp.newFolder("staged")
+        val payload = tmp.newFolder("payload")
+        val hookFile = File(payload, "android/security/kaorios/KaoriosHook.smali").apply {
+            parentFile?.mkdirs()
+            writeText(
+                """
+                .class public final Landroid/security/kaorios/KaoriosHook;
+                .super Ljava/lang/Object;
+                .method public static initActivityThread(Ljava/lang/Object;)V
+                    .locals 0
+                    return-void
+                .end method
+                """.trimIndent()
+            )
+        }
+        assertTrue(hookFile.isFile)
+        val missingHooksErr = runCatching {
+            com.kaorios.patcher.domain.actions.scripts.KaoriosToolbox206Script.verifyStagedAndPayload(
+                staged = staged,
+                stagedNames = setOf("ActivityThread.smali"),
+                payloadRoot = payload,
+                hasFrameworkRoot = true,
+                hasServicesRoot = false
+            )
+        }.exceptionOrNull()
+        assertTrue("Expected failure when KaoriosHooks.smali or AdvancedPolicy is missing", missingHooksErr is IllegalArgumentException)
+    }
 }

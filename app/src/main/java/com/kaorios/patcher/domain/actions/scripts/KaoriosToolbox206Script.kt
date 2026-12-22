@@ -102,9 +102,44 @@ object KaoriosToolbox206Script : ActionScript {
         )
     }
 
+    private val REQUIRED_KEYSTORE2_TARGETS = listOf(
+        "KeyStoreSecurityLevel.smali",
+        "KeyStore2.smali"
+    )
+
+    internal fun verifyStagedAndPayload(
+        staged: File,
+        stagedNames: Set<String>,
+        payloadRoot: File,
+        hasFrameworkRoot: Boolean,
+        hasServicesRoot: Boolean
+    ): Int {
+        val abiCalls = PayloadAbiVerifier.verifyCalls(staged, payloadRoot)
+        TreeVerifier.verifyPayload(payloadRoot)
+
+        if (hasFrameworkRoot) {
+            TreeVerifier.verifyFramework(staged, requireCallee = false, requireAdvancedPolicy = false)
+            val missingKs = REQUIRED_KEYSTORE2_TARGETS.filter { it !in stagedNames }
+            require(missingKs.isEmpty()) {
+                "Framework missing mandatory Keystore2 hook target(s): $missingKs"
+            }
+        }
+        if (hasServicesRoot) {
+            require("ComputerEngine.smali" in stagedNames) {
+                "Services missing mandatory hook target: ComputerEngine.smali"
+            }
+            require("SystemServer.smali" in stagedNames) {
+                "Services missing mandatory hook target: SystemServer.smali"
+            }
+            TreeVerifier.verifyServices(staged)
+            TreeVerifier.verifySystemServer(staged)
+        }
+        return abiCalls
+    }
+
     /**
-     * Sau khi commit OK: tải dex KaoriosToolbox 2.0.6.2 từ GitHub release và import vào
-     * `framework_dex_decomp` như 1 classesN mới. Dex đã cache được dùng lại, không tải lại.
+     * Sau khi commit OK: import payload `classes.dex` nhúng sẵn vào `framework_dex_decomp`
+     * như 1 classesN mới và verify đầy đủ payload + caller hook.
      */
     override suspend fun afterCommit(
         ctx: Context,
@@ -134,22 +169,24 @@ object KaoriosToolbox206Script : ActionScript {
         LogSink.detail("Actions", "Toolbox dex import OK → $imported")
 
         val payloadRoot = File(frameworkRoot, imported)
+        val hasServicesRoot = roots.any { it.name.startsWith("services") }
         val (staged, stagedNames) = stageCallers(roots)
         try {
-            PayloadAbiVerifier.verifyCalls(staged, payloadRoot)
-            LogSink.detail("Actions", "payload ABI PASS · ${staged.walkTopDown().count { it.isFile }} caller(s)")
-
-            if ("ActivityThread.smali" in stagedNames) {
-                TreeVerifier.verifyActivityThread(staged)
-                LogSink.detail("Actions", "framework verifier PASS (ActivityThread)")
+            val missingOptional = TargetPatcher.TARGETS.keys.filter { it !in stagedNames }
+            if (missingOptional.isNotEmpty()) {
+                LogSink.w("Actions", "Toolbox targets absent from workspace: ${missingOptional.joinToString()}")
             }
-            if ("ComputerEngine.smali" in stagedNames) {
-                TreeVerifier.verifyServices(staged)
-                LogSink.detail("Actions", "services verifier PASS (ComputerEngine)")
-            }
-            if ("SystemServer.smali" in stagedNames) {
-                TreeVerifier.verifySystemServer(staged)
-                LogSink.detail("Actions", "systemserver verifier PASS")
+            val abiCalls = verifyStagedAndPayload(
+                staged = staged,
+                stagedNames = stagedNames,
+                payloadRoot = payloadRoot,
+                hasFrameworkRoot = true,
+                hasServicesRoot = hasServicesRoot
+            )
+            LogSink.detail("Actions", "payload ABI PASS · $abiCalls call(s) across ${stagedNames.size} target(s)")
+            LogSink.detail("Actions", "framework + payload verifier PASS (core + Keystore2 + AdvancedPolicy)")
+            if (hasServicesRoot) {
+                LogSink.detail("Actions", "services + SystemServer verifier PASS")
             }
         } finally {
             staged.deleteRecursively()

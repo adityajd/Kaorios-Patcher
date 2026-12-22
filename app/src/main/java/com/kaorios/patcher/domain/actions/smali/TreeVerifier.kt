@@ -149,7 +149,14 @@ object TreeVerifier {
         return hookFile
     }
 
-    private fun verifyAdvancedPolicyClasses(smaliRoot: File): List<File> {
+    fun verifyPayload(payloadRoot: File) {
+        require(payloadRoot.isDirectory) { "$payloadRoot is not a directory" }
+        verifyKaoriosHook(payloadRoot)
+        exactlyOne(payloadRoot, "android/security/kaorios/KaoriosHooks.smali")
+        verifyAdvancedPolicyClasses(payloadRoot)
+    }
+
+    internal fun verifyAdvancedPolicyClasses(smaliRoot: File): List<File> {
         val verified = mutableListOf<File>()
         val missing = mutableListOf<String>()
         for (relative in ADVANCED_POLICY_CLASSES) {

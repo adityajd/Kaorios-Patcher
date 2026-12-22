@@ -28,7 +28,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/AndroidKeyStoreSpi.engineGetCertificateChain#headHook",
             classDescriptor = "Landroid/security/keystore2/AndroidKeyStoreSpi;",
             methodSignature = "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             val beforeIdx = m.body.indexOfFirst {
                 "Landroid/security/keystore2/AndroidKeyStoreSpi;->getKeyMetadata(Ljava/lang/String;)Landroid/system/keystore2/KeyEntryResponse;" in it
@@ -43,7 +44,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/AndroidKeyStoreSpi.engineGetCertificateChain#tailHook",
             classDescriptor = "Landroid/security/keystore2/AndroidKeyStoreSpi;",
             methodSignature = "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             SmaliEngine.removeHookBetweenCertificateChainAputAndReturn(m)
         },
@@ -54,7 +56,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/KeyStore2.getKeyEntry#headHook",
             classDescriptor = "Landroid/security/KeyStore2;",
             methodSignature = "getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             val beforeIdx = m.body.indexOfFirst {
                 "new-instance" in it && "Landroid/security/KeyStore2\$\$ExternalSyntheticLambda" in it
@@ -70,7 +73,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/KeyStore2.getKeyEntry#tailHook",
             classDescriptor = "Landroid/security/KeyStore2;",
             methodSignature = "getKeyEntry(Landroid/system/keystore2/KeyDescriptor;)Landroid/system/keystore2/KeyEntryResponse;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             val checkCastIdx = m.body.indexOfLast {
                 Regex("""^\s*check-cast\s+[vp]\d+,\s*Landroid/system/keystore2/KeyEntryResponse;\s*$""").matches(it)
@@ -90,7 +94,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/ApplicationPackageManager.hasSystemFeature_string",
             classDescriptor = "Landroid/app/ApplicationPackageManager;",
             methodSignature = "hasSystemFeature(Ljava/lang/String;)Z",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             if (!SmaliEngine.bodyContainsKaorios(m)) return@ScriptOp
             SmaliEngine.replaceBodyWithHasSystemFeatureWrapper(m)
@@ -101,7 +106,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/ApplicationPackageManager.hasSystemFeature_string_int",
             classDescriptor = "Landroid/app/ApplicationPackageManager;",
             methodSignature = "hasSystemFeature(Ljava/lang/String;I)Z",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             if (!SmaliEngine.bodyContainsKaorios(m)) return@ScriptOp
             SmaliEngine.removeKaoriFeatureOverridesBlock(m)
@@ -112,7 +118,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/Instrumentation.newApplication_ClassContext#KaoriProps",
             classDescriptor = "Landroid/app/Instrumentation;",
             methodSignature = "newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             SmaliEngine.removeKaoriPropsInvokeLines(m)
         },
@@ -122,7 +129,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/Instrumentation.newApplication_LoaderStringContext#KaoriProps",
             classDescriptor = "Landroid/app/Instrumentation;",
             methodSignature = "newApplication(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Context;)Landroid/app/Application;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             SmaliEngine.removeKaoriPropsInvokeLines(m)
         },
@@ -132,7 +140,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/Instrumentation.newApplication_ClassContext#ntmanager",
             classDescriptor = "Landroid/app/Instrumentation;",
             methodSignature = "newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             SmaliEngine.removeRecognizedHooksInRange(
                 m,
@@ -145,7 +154,8 @@ object RemoveHooksScript : ActionScript {
             key = "framework/Instrumentation.newApplication_LoaderStringContext#ntmanager",
             classDescriptor = "Landroid/app/Instrumentation;",
             methodSignature = "newApplication(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Context;)Landroid/app/Application;",
-            checkBannedWords = false
+            checkBannedWords = false,
+            optional = true
         ) { m ->
             SmaliEngine.removeRecognizedHooksInRange(
                 m,

@@ -346,4 +346,45 @@ class KaoriosMcpTest {
         val json = McpSetupHelper.buildJsonConfig("http://192.168.3.84:8765/mcp", "tok123")
         assertTrue(json.contains("\"Bearer tok123\""))
     }
+
+    @Test
+    fun autoPatchHelpersNormalizeAndroidVersionCheckJsonAndMarkers() {
+        assertEquals(31, AndroidMcpBackend.normalizeAndroidVersionToSdk(12))
+        assertEquals(33, AndroidMcpBackend.normalizeAndroidVersionToSdk(13))
+        assertEquals(34, AndroidMcpBackend.normalizeAndroidVersionToSdk(14))
+        assertEquals(35, AndroidMcpBackend.normalizeAndroidVersionToSdk(15))
+        assertEquals(36, AndroidMcpBackend.normalizeAndroidVersionToSdk(16))
+        assertEquals(37, AndroidMcpBackend.normalizeAndroidVersionToSdk(17))
+        assertEquals(35, AndroidMcpBackend.normalizeAndroidVersionToSdk(35))
+        assertEquals(37, AndroidMcpBackend.normalizeAndroidVersionToSdk(37))
+        assertNotNull(runCatching { AndroidMcpBackend.normalizeAndroidVersionToSdk(0) }.exceptionOrNull())
+        assertNotNull(runCatching { AndroidMcpBackend.normalizeAndroidVersionToSdk(11) }.exceptionOrNull())
+
+        val s14 = AndroidMcpBackend.autoScriptsFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(14), false)
+        assertFalse(s14.contains("remove_invoke_custom"))
+        assertFalse(s14.contains("remove_build_flag"))
+        assertFalse(s14.contains("remove_hooks"))
+        assertEquals("ORIGINAL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(14)))
+
+        val s15 = AndroidMcpBackend.autoScriptsFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(15), false)
+        assertTrue(s15.contains("remove_invoke_custom"))
+        assertFalse(s15.contains("remove_build_flag"))
+        assertEquals("ORIGINAL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(15)))
+
+        val s17 = AndroidMcpBackend.autoScriptsFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(17), true)
+        assertTrue(s17.contains("remove_hooks"))
+        assertTrue(s17.contains("remove_invoke_custom"))
+        assertTrue(s17.contains("remove_build_flag"))
+        assertEquals("ALL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(17)))
+
+        assertTrue(AndroidMcpBackend.isJsonOk("""{"ok":true}"""))
+        assertTrue(AndroidMcpBackend.isJsonOk("""{"ok": true}"""))
+        assertFalse(AndroidMcpBackend.isJsonOk("""{"ok":false,"detail":"\"ok\":true"}"""))
+        assertFalse(AndroidMcpBackend.isJsonOk("not-json"))
+        assertFalse(AndroidMcpBackend.shouldBuildAfterAutoRun(false))
+        assertTrue(AndroidMcpBackend.shouldBuildAfterAutoRun(true))
+
+        assertTrue(AndroidMcpBackend.CONFLICT_MARKERS.contains("com/android/internal/util/kaorios"))
+        assertFalse(AndroidMcpBackend.CONFLICT_MARKERS.contains("com.android.internal.util.kaorios"))
+    }
 }

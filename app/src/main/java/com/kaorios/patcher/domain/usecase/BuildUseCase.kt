@@ -13,6 +13,7 @@ import com.kaorios.patcher.data.workspace.Workspace
 import com.kaorios.patcher.domain.actions.ActionState
 import com.kaorios.patcher.domain.actions.DexDownloader
 import com.kaorios.patcher.domain.actions.KaoriosPayloadAssets
+import com.kaorios.patcher.domain.actions.smali.TreeVerifier
 import com.kaorios.patcher.domain.model.DexEditedEntry
 import com.kaorios.patcher.domain.model.WorkMode
 import com.kaorios.patcher.util.FileIo
@@ -215,6 +216,21 @@ class BuildUseCase(private val ctx: Context) {
                 ?: emptyList()
         }
 
+        internal fun validateKaoriosModuleFrameworkJar(
+            info: JarDiagnostics.JarInspection,
+            frameworkDexDecompDir: File
+        ) {
+            require(info.zipError == null) {
+                "Cannot build KaoriosToolbox module: framework.jar archive invalid (${info.zipError})."
+            }
+            require(info.dexEntries.any { "KaoriosHook" in it.markers }) {
+                "Cannot build KaoriosToolbox module: framework.jar has no KaoriosHook markers. Run KaoriosToolbox 2.0.6+ (Offline) first and verify all actions passed."
+            }
+            if (frameworkDexDecompDir.isDirectory) {
+                TreeVerifier.verifyPayload(frameworkDexDecompDir)
+            }
+        }
+
         fun buildModulePropBytes(tag: String): ByteArray {
             val version = Regex("^[vV]?\\d+(\\.\\d+){0,3}").find(tag.trim())?.value
                 ?.removePrefix("v")?.removePrefix("V") ?: tag.trim()
@@ -268,6 +284,7 @@ class BuildUseCase(private val ctx: Context) {
 
         var compiled = 0
         val producedJars = mutableListOf<File>()
+        val inspections = linkedMapOf<String, JarDiagnostics.JarInspection>()
         slotDirs.forEach { jarDecompDir ->
             val logicalName = jarDecompDir.name.removeSuffix("_jar_decomp")
             val dexDecompDir = File(workDir, "${logicalName}_dex_decomp")
@@ -287,10 +304,9 @@ class BuildUseCase(private val ctx: Context) {
             progress(ctx.getString(R.string.build_progress_pack_jar_fmt, logicalName))
             val entries = JarArchiver.pack(jarDecompDir, outJar)
             LogSink.detail("Build", "pack jar · ${outJar.name} (${outJar.length()}B, $entries entries)")
-            JarDiagnostics.logInspection(
-                "Build",
-                JarDiagnostics.inspectArchive(outJar, "$logicalName output")
-            )
+            val inspection = JarDiagnostics.inspectArchive(outJar, "$logicalName output")
+            JarDiagnostics.logInspection("Build", inspection)
+            inspections[logicalName] = inspection
             producedJars.add(outJar)
         }
 
@@ -305,6 +321,9 @@ class BuildUseCase(private val ctx: Context) {
             finalOutputs = producedJars
             moduleTag = null
         } else {
+            val fwInspection = inspections["framework"]
+                ?: throw IllegalStateException("Cannot build KaoriosToolbox module: framework.jar is missing from workspace.")
+            validateKaoriosModuleFrameworkJar(fwInspection, File(workDir, "framework_dex_decomp"))
             progress(ctx.getString(R.string.build_progress_resolve_module_tag))
             val tag = ActionState.preferredModuleTag(workDir) ?: KaoriosPayloadAssets.OFFLINE_TAG
             LogSink.detail("Build", "module zip version: $tag")
