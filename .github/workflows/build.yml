@@ -89,8 +89,11 @@ jobs:
         run: |
           set -euo pipefail
           short_sha="$(git rev-parse --short=7 HEAD)"
+          commit_msg="$(git log -1 --pretty=%B | sed '/^[[:space:]]*$/d' | tr '\r' ' ')"
+          caption="${short_sha}: ${commit_msg}"
           base_ver="$(sed -n 's/.*"\([0-9][0-9.]*\)-offline".*/\1/p' app/build.gradle.kts | head -n 1)"
           base_ver="${base_ver:-2.0.6.4}"
           python3 scripts/upload_telegram.py \
             --file app/build/outputs/apk/release/app-release.apk \
-            --filename "KaoriosPatcher-${base_ver}-offline-g${short_sha}-release.apk"
+            --filename "KaoriosPatcher-${base_ver}-offline-g${short_sha}-release.apk" \
+            --caption "$caption"
