@@ -15,8 +15,8 @@ import java.nio.file.Files
  */
 object KaoriosPayloadAssets {
 
-    const val OFFLINE_TAG = "v2.0.6.4-g89ccf37"
-    const val OFFLINE_FRAMEWORK_COMMIT = "89ccf37"
+    const val OFFLINE_TAG = "v2.0.6.4-ga6c638c"
+    const val OFFLINE_FRAMEWORK_COMMIT = "a6c638c"
     const val DEX_ASSET_PATH = "kaorios-payload/classes.dex"
 
     val NATIVE_LIB_RELATIVE_PATHS = listOf(
