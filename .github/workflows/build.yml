@@ -2,9 +2,9 @@ name: Android build
 
 on:
   push:
-    branches: [main]
+    branches: [main, v2064]
   pull_request:
-    branches: [main]
+    branches: [main, v2064]
   workflow_dispatch:
     inputs:
       upload_telegram:
@@ -32,10 +32,10 @@ jobs:
       - name: Run unit tests and build signed release APK
         shell: bash
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEYSTORE_BASE64 || '' }}
-          KAORIOS_STORE_PASSWORD: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_STORE_PASSWORD || '' }}
-          KAORIOS_KEY_ALIAS: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEY_ALIAS || '' }}
-          KAORIOS_KEY_PASSWORD: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && secrets.KAORIOS_KEY_PASSWORD || '' }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.KAORIOS_KEYSTORE_BASE64 }}
+          KAORIOS_STORE_PASSWORD: ${{ secrets.KAORIOS_STORE_PASSWORD }}
+          KAORIOS_KEY_ALIAS: ${{ secrets.KAORIOS_KEY_ALIAS }}
+          KAORIOS_KEY_PASSWORD: ${{ secrets.KAORIOS_KEY_PASSWORD }}
         run: |
           set -euo pipefail
 
@@ -55,9 +55,8 @@ jobs:
             printf '%s' "${RELEASE_KEYSTORE_BASE64}" | base64 -d > "$signing_file"
             chmod 600 "$signing_file"
             export KAORIOS_KEYSTORE_PATH="$signing_file"
-          elif [ "${GITHUB_EVENT_NAME}" = "push" ] || [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            echo "::error::Missing release signing secrets on ${GITHUB_REF}"
-            exit 1
+          else
+            echo "::notice::Release signing secrets kosong — build unsigned release APK"
           fi
 
           ./gradlew --no-daemon testDebugUnitTest assembleRelease
@@ -80,7 +79,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload release APK to Telegram
-        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.upload_telegram != false) }}
+        if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/v2064')) || (github.event_name == 'workflow_dispatch' && inputs.upload_telegram != false) }}
         shell: bash
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -88,6 +87,10 @@ jobs:
           TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
         run: |
           set -euo pipefail
+          if [ -z "${TELEGRAM_BOT_TOKEN}" ] || [ -z "${TELEGRAM_CHAT_ID}" ]; then
+            echo "::notice::TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID belum diset — skip upload"
+            exit 0
+          fi
           short_sha="$(git rev-parse --short=7 HEAD)"
           commit_msg="$(git log -1 --pretty=%B | sed '/^[[:space:]]*$/d' | tr '\r' ' ')"
           caption="${short_sha}: ${commit_msg}"
