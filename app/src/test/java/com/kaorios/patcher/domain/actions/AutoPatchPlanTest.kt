@@ -52,7 +52,7 @@ class AutoPatchPlanTest {
             for (hasConflicts in listOf(false, true)) {
                 val ids = AutoPatchPlan.autoScriptsFor(sdk, hasConflicts)
                 assertEquals(hasConflicts, "remove_hooks" in ids)
-                assertEquals(version >= 15, "remove_invoke_custom" in ids)
+                assertEquals(version == 15, "remove_invoke_custom" in ids)
                 assertEquals(version >= 17, "remove_build_flag" in ids)
                 assertTrue(ids.contains("dex_redivision"))
                 assertTrue(ids.contains("kaoriostoolbox_206"))
@@ -66,7 +66,7 @@ class AutoPatchPlanTest {
                 val tbIdx = ordered.indexOf("kaoriostoolbox_206")
                 assertTrue(ordered.indexOf("dex_redivision") < tbIdx)
                 if (hasConflicts) assertTrue(ordered.indexOf("remove_hooks") < tbIdx)
-                if (version >= 15) assertTrue(ordered.indexOf("remove_invoke_custom") < tbIdx)
+                if (version == 15) assertTrue(ordered.indexOf("remove_invoke_custom") < tbIdx)
                 if (version >= 17) assertTrue(ordered.indexOf("remove_build_flag") < tbIdx)
                 assertTrue(tbIdx < ordered.indexOf("hide_dev_options"))
                 assertTrue(tbIdx < ordered.indexOf("hide_app"))

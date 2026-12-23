@@ -304,7 +304,7 @@
     <string name="auto_patch_detected_hint_fmt">Máy hiện tại: Android %1$d (SDK %2$d). Hook, xoá xung đột và cờ build được tự động chọn.</string>
     <string name="auto_patch_summary_base">Tự động hook + xoá xung đột</string>
     <string name="auto_patch_summary_a15">Tự động hook + sửa invoke-custom + xoá xung đột</string>
-    <string name="auto_patch_summary_a17">Tự động hook + invoke-custom + cờ Build + xoá xung đột</string>
+    <string name="auto_patch_summary_a17">Tự động hook + cờ Build + xoá xung đột</string>
     <string name="auto_patch_action_button">Patch &amp; Build Module</string>
     <string name="auto_patch_open_workspace_button">Giải nén &amp; mở workspace</string>
     <string name="auto_patch_progress_scan">Đang quét hook xung đột…</string>

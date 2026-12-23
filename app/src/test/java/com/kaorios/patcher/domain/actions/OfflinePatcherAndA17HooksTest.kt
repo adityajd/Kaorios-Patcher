@@ -291,8 +291,9 @@ class OfflinePatcherAndA17HooksTest {
         assertEquals(ceRes.error, TargetStatus.PATCHED, ceRes.status)
         assertTrue(ceRes.content.contains("KaoriosHook;->shouldHideAppListForCaller"))
         assertTrue(ceRes.content.contains("KaoriosHook;->maybeFilterPackageStateMapForCallingUid"))
-        assertTrue(ceRes.content.contains("generatePackageInfo\$kaoriosOrig"))
-        assertTrue(ceRes.content.contains("KaoriosHook;->spoofFakeGAppsPackageInfo"))
+        // FakeGApps must NOT be auto-patched by Kaorios-Patcher (use standalone CLI tool instead)
+        assertFalse(ceRes.content.contains("generatePackageInfo\$kaoriosOrig"))
+        assertFalse(ceRes.content.contains("KaoriosHook;->spoofFakeGAppsPackageInfo"))
         assertEquals(false, ComputerEnginePatch.patch(ceRes.content).second)
     }
 

@@ -371,9 +371,14 @@ class KaoriosMcpTest {
         assertFalse(s15.contains("remove_build_flag"))
         assertEquals("ORIGINAL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(15)))
 
+        val s16 = AndroidMcpBackend.autoScriptsFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(16), false)
+        assertFalse(s16.contains("remove_invoke_custom"))
+        assertFalse(s16.contains("remove_build_flag"))
+        assertEquals("ORIGINAL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(16)))
+
         val s17 = AndroidMcpBackend.autoScriptsFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(17), true)
         assertTrue(s17.contains("remove_hooks"))
-        assertTrue(s17.contains("remove_invoke_custom"))
+        assertFalse(s17.contains("remove_invoke_custom"))
         assertTrue(s17.contains("remove_build_flag"))
         assertEquals("ALL", AndroidMcpBackend.autoPatchModeFor(AndroidMcpBackend.normalizeAndroidVersionToSdk(17)))
 

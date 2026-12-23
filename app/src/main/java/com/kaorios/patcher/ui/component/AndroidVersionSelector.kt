@@ -106,6 +106,6 @@ fun AndroidVersionSelector(
 @Composable
 private fun autoPatchSummaryText(version: Int): String = when {
     version >= 17 -> stringResource(R.string.auto_patch_summary_a17)
-    version >= 15 -> stringResource(R.string.auto_patch_summary_a15)
+    version == 15 -> stringResource(R.string.auto_patch_summary_a15)
     else -> stringResource(R.string.auto_patch_summary_base)
 }

@@ -309,7 +309,7 @@
     <string name="auto_patch_detected_hint_fmt">Detected device: Android %1$d (SDK %2$d). Hooks, conflict cleanup, and build flags are chosen automatically.</string>
     <string name="auto_patch_summary_base">Auto hooks + conflict cleanup</string>
     <string name="auto_patch_summary_a15">Auto hooks + invoke-custom fix + conflict cleanup</string>
-    <string name="auto_patch_summary_a17">Auto hooks + invoke-custom + Build flags + conflict cleanup</string>
+    <string name="auto_patch_summary_a17">Auto hooks + Build flags + conflict cleanup</string>
     <string name="auto_patch_action_button">Patch &amp; Build Module</string>
     <string name="auto_patch_open_workspace_button">Extract &amp; open workspace</string>
     <string name="auto_patch_progress_scan">Scanning for hook conflicts…</string>

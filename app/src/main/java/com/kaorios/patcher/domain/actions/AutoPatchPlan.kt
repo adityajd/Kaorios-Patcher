@@ -56,7 +56,7 @@ object AutoPatchPlan {
     fun autoScriptsFor(sdkInt: Int, hasConflicts: Boolean): List<String> {
         val scripts = mutableListOf<String>()
         if (hasConflicts) scripts += "remove_hooks"
-        if (sdkInt >= 35) scripts += "remove_invoke_custom" // A15+ R8 invoke-custom
+        if (sdkInt == 35) scripts += "remove_invoke_custom" // A15 only R8 invoke-custom
         if (sdkInt >= 37) scripts += "remove_build_flag"    // A17 Build$VERSION flags
         scripts += "dex_redivision"
         scripts += "kaoriostoolbox_206"

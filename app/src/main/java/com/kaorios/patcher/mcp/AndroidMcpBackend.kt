@@ -327,7 +327,7 @@ class AndroidMcpBackend(private val ctx: Context) : McpBackend {
             appendLine("- Then call **`auto_patch(androidVersion=N, includeToolboxApk=true)`** — it does EVERYTHING:")
             appendLine("  prepare from /system jars → scan for conflicting ROM hooks (NTHooks/old Kaorios/custom) and")
             appendLine("  strip them automatically → pick the script set and patch mode from the Android version")
-            appendLine("  (A15+ auto-adds `remove_invoke_custom`; A17+ auto-adds `remove_build_flag` + mode ALL) →")
+            appendLine("  (A15 only auto-adds `remove_invoke_custom`; A17+ auto-adds `remove_build_flag` + mode ALL) →")
             appendLine("  run with fail-fast + forced `remove_hooks` retry (max 2) → build the MODULE zip.")
             appendLine("- `auto_patch` returns run + build JSON with the output zip path. Hand that path to the user.")
             appendLine("- Only fall back to the manual `run_actions`/`build_output` flow if `auto_patch` reports")
