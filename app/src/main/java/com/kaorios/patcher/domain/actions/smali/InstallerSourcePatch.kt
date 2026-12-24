@@ -69,12 +69,17 @@ object InstallerSourcePatch {
         for (method in targetMethods(text).reversed()) {
             result = result.substring(0, method.start) + patchMethod(method) + result.substring(method.end)
         }
-        verify(result)
+        verifyStrict(result)
         return result to true
     }
 
-    fun verify(text: String, allowLegacyHookLayout: Boolean = false) {
-        if (allowLegacyHookLayout && HOOK in text) return
+    /** Hook yang sudah ada di ROM (layout lama) diterima; hook baru tetap terverifikasi ketat. */
+    fun verify(text: String) {
+        if (HOOK in text) return
+        verifyStrict(text)
+    }
+
+    private fun verifyStrict(text: String) {
         val canonicalText = canonical(text)
         val targets = targetMethods(canonicalText)
 
