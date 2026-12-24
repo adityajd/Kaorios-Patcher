@@ -23,6 +23,28 @@ object ComputerEnginePatch {
     private const val GET_PACKAGE_NAME_CALL =
         "invoke-interface {p1}, Lcom/android/server/pm/pkg/PackageStateInternal;->getPackageName()Ljava/lang/String;"
 
+    /**
+     * Hook yang sudah terpasang di ROM dengan layout berbeda: memakai UID yang sudah
+     * disanitasi (vN hasil getAppUidForSdkSandboxUid / getIsolatedOwner) dan register
+     * lokal, bukan alias pN. Fail-closed structure tetap sama, jadi diterima sebagai
+     * ALREADY_PATCHED alih-alih ditolak verifier.
+     */
+    private val VARIANT_HOOK_RE = Regex(
+        "if-eqz\\s+(?:p1|v\\d+),\\s*(:\\S+)\\s*(?:\\r?\\n)+" +
+            "\\s*invoke-interface\\s*\\{[^}]*\\},\\s*" +
+            Regex.escape("Lcom/android/server/pm/pkg/PackageStateInternal;->getPackageName()Ljava/lang/String;") +
+            "\\s*(?:\\r?\\n)+" +
+            "\\s*move-result-object\\s+(v\\d+)\\s*(?:\\r?\\n)+" +
+            "\\s*if-eqz\\s+\\2,\\s*\\1\\s*(?:\\r?\\n)+" +
+            "\\s*invoke-static\\s*\\{[^}]*,\\s*\\2,\\s*(?:p5|v\\d+)\\},\\s*" +
+            Regex.escape(HOOK) +
+            "\\s*(?:\\r?\\n)+" +
+            "\\s*move-result\\s+(v\\d+)\\s*(?:\\r?\\n)+" +
+            "\\s*if-eqz\\s+\\3,\\s*\\1\\s*(?:\\r?\\n)+" +
+            "\\s*const/4\\s+\\3,\\s*0x1\\s*(?:\\r?\\n)+" +
+            "\\s*return\\s+\\3\\b"
+    )
+
     private const val LABEL = ":cond_kaorios_ps_null"
 
     private val GET_PACKAGE_STATES_RE = Regex(
@@ -112,6 +134,8 @@ object ComputerEnginePatch {
 
         val count = hookCount(body)
         require(count == 1) { "expected exactly one shouldHideAppListForCaller hook; found $count" }
+
+        if (VARIANT_HOOK_RE.containsMatchIn(body)) return
 
         val usesHighHook = Regex(
             "invoke-static/range\\s*\\{v\\d+\\s*\\.\\.\\s*v\\d+\\},\\s*" + Regex.escape(HOOK)
@@ -406,7 +430,7 @@ object ComputerEnginePatch {
     fun verify(text: String) {
         verifyVisibility(text)
         verifyPackageStates(text)
-        if (hasInstallerMethods(text)) InstallerSourcePatch.verify(text)
+        if (hasInstallerMethods(text)) InstallerSourcePatch.verify(text, allowLegacyHookLayout = true)
     }
 
     /** Chỉ `shouldFilterApplication` (hide app). */

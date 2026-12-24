@@ -61,7 +61,8 @@ object InstallerSourcePatch {
 
     fun patch(text: String): Pair<String, Boolean> {
         if (HOOK in text) {
-            verify(text)
+            // Hook installer dari patcher/ROM versi lama sudah terpasang; jangan ditimpa
+            // dan jangan tolak karena layout prologuenya berbeda dari versi ini.
             return text to false
         }
         var result = text
@@ -72,7 +73,8 @@ object InstallerSourcePatch {
         return result to true
     }
 
-    fun verify(text: String) {
+    fun verify(text: String, allowLegacyHookLayout: Boolean = false) {
+        if (allowLegacyHookLayout && HOOK in text) return
         val canonicalText = canonical(text)
         val targets = targetMethods(canonicalText)
 

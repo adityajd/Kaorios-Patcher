@@ -52,18 +52,11 @@ object SystemServerPatch {
             "expected exactly one Looper.loop() in SystemServer.run()V; found ${anchorMatches.size}"
         }
 
-        // Hook phải đứng ngay trước Looper.loop() (chỉ cho phép dòng trống/comment/.line xen giữa).
+        // Hook bawaan ROM boleh dipasang lebih awal selama masih di run()V dan mendahului
+        // Looper.loop(). Patch baru tetap menyuntik tepat sebelum anchor.
         val hookEnd = hookMatches[0].range.last + 1
         val anchorStart = anchorMatches[0].range.first
         require(hookEnd <= anchorStart) { "hook must precede Looper.loop() in SystemServer.run()V" }
-        val between = body.substring(hookEnd, anchorStart)
-        val gapClean = between.split(Regex("\\r?\\n")).all { line ->
-            val t = line.trim()
-            t.isEmpty() || t.startsWith("#") || t.startsWith(".line ")
-        }
-        require(gapClean) {
-            "initSystemServer() must directly dominate Looper.loop() without intervening code or labels"
-        }
     }
 
     fun patch(text: String): Pair<String, Boolean> {
