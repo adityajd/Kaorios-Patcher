@@ -430,7 +430,7 @@ object ComputerEnginePatch {
     fun verify(text: String) {
         verifyVisibility(text)
         verifyPackageStates(text)
-        if (hasInstallerMethods(text)) InstallerSourcePatch.verify(text, allowLegacyHookLayout = true)
+        if (hasInstallerMethods(text)) InstallerSourcePatch.verify(text)
     }
 
     /** Chỉ `shouldFilterApplication` (hide app). */
